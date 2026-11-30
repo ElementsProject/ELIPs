@@ -1,11 +1,11 @@
 <pre>
-  ELIP: TBD
+  ELIP: 207
   Layer: Wallet
   Title: Liquid Wallet RPC Profile
   Author: Kyrylo Riabov <kriabov@blockstream.com>
           Artem Chystiakov <achystiakov@blockstream.com>
   Comments-Summary: No comments yet.
-  Comments-URI: TBD
+  Comments-URI: https://github.com/ElementsProject/elips/wiki/Comments:ELIP-0207
   Status: Draft
   Type: Standards Track
   Created: 2026-05-19
