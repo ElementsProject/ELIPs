@@ -15,9 +15,9 @@
 ==Abstract==
 
 This ELIP defines a Liquid wallet JSON-RPC profile for the wallet SDKs and other dapp-to-wallet transports.
-It specifies how a dapp identifies a connected Liquid account, requests public wallet descriptors, reads wallet-computed
+It specifies how a dapp identifies a connected Liquid account, requests public wallet descriptors and addresses, reads wallet-computed
 balances and UTXOs, requests transfers, requests PSET signatures, signs messages, uses deterministic identity keys,
-delegates complex confidential transaction construction to the Wallet ABI transaction protocol, and receives descriptor-change events.
+requests contract actions described by a Tx Manifest, and receives descriptor-change events.
 
 The profile uses the <code>chain_id</code> and asset identifier syntax from [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144].
 It uses [https://github.com/bitcoin/bips/blob/master/bip-0380.mediawiki BIP-380] output descriptors,
@@ -99,6 +99,30 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHOULD", "SHOULD NOT", and "MAY" 
 Unless a method explicitly contains an <code>account</code> parameter, the wallet applies the method to the account
 authorized for the JSON-RPC request by the transport session. If more than one account is in scope and session
 context is insufficient to choose one, the wallet MUST reject the request or require an account-scoped request form.
+
+===Sessions and permissions===
+
+Dapps reach the methods of this profile through a [https://github.com/ChainAgnostic/CAIPs/blob/main/CAIPs/caip-25.md CAIP-25]
+session. A dapp creates the session with <code>wallet_createSession</code>, naming the <code>bip122</code> chain scopes and the
+methods with notifications it needs, and calls a method with <code>wallet_invokeMethod</code>
+([https://github.com/ChainAgnostic/CAIPs/blob/main/CAIPs/caip-27.md CAIP-27]), passing the scope and the inner JSON-RPC request.
+The scope string is the [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] <code>chain_id</code>.
+
+Wallets MUST reject a method that the session does not grant for the requested scope.
+
+The methods of this profile fall into two classes:
+
+{| class="wikitable"
+! Class !! Methods !! Approval
+|-
+| Reads || <code>getAddress</code>, <code>getBalance</code>, <code>getUTXOs</code>, <code>getWalletDescriptor</code>, <code>getIdentityPublicKey</code> || The user MAY authorize the method for the whole session. Otherwise the wallet asks on every request.
+|-
+| Signing and spending || <code>sendTransfer</code>, <code>signPset</code>, <code>signMessage</code>, <code>signIdentity</code>, <code>getIdentitySharedKey</code>, <code>processConfidentialTransaction</code> || The wallet MUST ask the user on every request, whatever the session grants.
+|}
+
+Wallets MAY report which reads run without a prompt through CAIP-25 <code>scopedProperties</code>.
+For example, a wallet can return <code>{"<chain_id>": {"<wallet>_methodPolicy":{"getBalance": true, "signPset": false}}}</code>,
+where <code>true</code> marks a method that runs without a prompt. The property name is wallet-specific and not part of this profile.
 
 ===Account identifier===
 
@@ -208,6 +232,7 @@ whose <code>chain_id</code> matches the active Liquid or Elements chain.
 
 The recipient address SHOULD be a confidential Liquid address. If a wallet accepts an unconfidential address,
 it MUST disclose the loss of output confidentiality before user approval.
+Wallets MUST reject a recipient address that belongs to a different network than the active Liquid or Elements chain.
 The transaction MUST be constructed, blinded whenever possible, signed, and broadcast after user approval.
 
 {| class="wikitable"
@@ -215,13 +240,13 @@ The transaction MUST be constructed, blinded whenever possible, signed, and broa
 |-
 | <code>recipientAddress</code> || String || Yes || The recipient's Liquid address. Confidential addresses SHOULD be used.
 |-
-| <code>amount</code> || String || Yes || The amount to send in the asset base unit, encoded as a decimal string.
+| <code>amount</code> || String || Yes || The amount to send in the asset base unit, encoded as a decimal string without leading zeros. MUST be greater than zero.
 |-
 | <code>assetId</code> || String || No || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] asset ID. If omitted, the network policy asset is used.
 |-
 | <code>account</code> || String || No || The connected account. If omitted, the wallet chooses the connected account according to the session context and MUST show the selected account before approval.
 |-
-| <code>memo</code> || String || No || The hex-encoded bytes without <code>0x</code>. Wallets that support memos MUST encode the value as an <code>OP_RETURN</code> output and MUST enforce a maximum of 80 bytes.
+| <code>memo</code> || String || No || The hex-encoded bytes without <code>0x</code>. Wallets that support memos MUST encode the value as an <code>OP_RETURN</code> output and MUST enforce a maximum of 80 bytes. Wallets that do not support memos MUST reject a request that carries one with <code>reason = "unsupported_memo"</code> and MUST NOT send the transfer without it.
 |}
 
 {| class="wikitable"
@@ -269,6 +294,8 @@ Wallets MUST require request-context permission or per-request user approval bef
 including <code>publicWalletDescriptor</code>.
 Wallets MUST NOT return <code>publicConfidentialDescriptor</code> unless it was explicitly requested and approved.
 Wallets MUST NOT return <code>viewDescriptor</code> from this method.
+Support for <code>publicConfidentialDescriptor</code> is optional. Wallets that do not support it MUST reject the request
+with <code>reason = "unsupported_descriptor_type"</code>.
 
 If <code>descriptorFormat</code> is provided, the wallet MUST return one of the requested format profiles or reject the request.
 If <code>descriptorFormat</code> is omitted, the wallet MAY choose any supported format profile for the requested <code>descriptorType</code>
@@ -407,6 +434,71 @@ Example public confidential descriptor:
 ct(036907dadd77ba1798e89237874c52c6c6954b2f64490d48aadc5b0cbed3f589d5,elwpkh([73c5da0a/84'/1776'/0']xpub6CRFzUgHFDaiDAQFNX7VeV9JNPDRabq6NYSpzVZ8zW8ANUCiDdenkb1gBoEZuXNZb3wPc1SVcDXgD2ww5UBtTb8s8ArAbTkoRQ8qn34KgcY/<0;1>/*))#em5whsyz
 </pre>
 
+===<code>getAddress</code>===
+
+This method returns one receive address of the connected Liquid account, taken from the external branch
+(<code>change = 0</code>) at the requested <code>address_index</code>.
+Wallets MUST treat this method as account-state disclosure and MUST require either request-context authorization
+for address reads or per-request user approval.
+
+A confidential address carries the public blinding key of the output script, so the dapp can send to this address confidentially.
+It does not let the dapp unblind outputs. This method MUST NOT return private blinding keys, master blinding keys,
+descriptor blinding private keys, or view-capable descriptor material.
+
+{| class="wikitable"
+! Parameter !! Type !! Required !! Description
+|-
+| <code>confidential</code> || Boolean || No || If <code>true</code>, the wallet returns the confidential address. If <code>false</code>, it returns the unconfidential address of the same script. Default is <code>true</code>.
+|-
+| <code>index</code> || Integer || No || The <code>address_index</code> on the external branch, from <code>0</code> to <code>2147483647</code>. Default is <code>0</code>.
+|}
+
+{| class="wikitable"
+! Result field !! Type !! Required !! Description
+|-
+| <code>chainId</code> || String || Yes || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] chain ID.
+|-
+| <code>accountIdentifier</code> || String || Yes || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] account ID for the connected account.
+|-
+| <code>address</code> || String || Yes || The Liquid address.
+|-
+| <code>confidential</code> || Boolean || Yes || Indicates whether <code>address</code> is confidential.
+|-
+| <code>index</code> || Integer || Yes || The <code>address_index</code> of the returned address.
+|}
+
+The returned address MUST be derivable from the account's public wallet descriptor at the external branch and the returned <code>index</code>.
+
+Example request:
+
+<pre>
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "method": "getAddress",
+  "params": {
+    "confidential": false,
+    "index": 0
+  }
+}
+</pre>
+
+Example result:
+
+<pre>
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "result": {
+    "chainId": "bip122:1466275836220db2944ca059a3a10ef6",
+    "accountIdentifier": "bip122:1466275836220db2944ca059a3a10ef6:b781-7bc7-db64-c3de-3937-7eb7-c9ab-f799",
+    "address": "ex1qyuh42lps6t6jpdk54cwmmhd27zrs3yulrc7t5a",
+    "confidential": false,
+    "index": 0
+  }
+}
+</pre>
+
 ===<code>getBalance</code>===
 
 This method returns the wallet-computed balance for the connected Liquid account. The only filter parameter
@@ -523,6 +615,8 @@ Each UTXO entry has the following fields:
 |-
 | <code>txOut</code> || String || Yes || The raw Elements <code>TxOut</code> consensus serialization as lowercase hex without <code>0x</code>. It excludes output witness data.
 |-
+| <code>commitments</code> || Object || Yes || The <code>asset</code>, <code>value</code>, and <code>nonce</code> fields of <code>txOut</code>, each as lowercase hex without <code>0x</code> exactly as serialized: a 33-byte commitment when blinded, a <code>01</code>-prefixed explicit value when not, and <code>00</code> for an absent nonce. It is a convenience view of <code>txOut</code> and MUST match it.
+|-
 | <code>confidential</code> || Boolean || Yes || Indicates whether the previous output is confidential.
 |-
 | <code>spendable</code> || Boolean || Yes || Indicates whether the wallet currently considers the UTXO spendable under wallet policy.
@@ -568,6 +662,11 @@ Example result:
         "address": "ex1qyuh42lps6t6jpdk54cwmmhd27zrs3yulrc7t5a",
         "scriptPubKey": "0014272f557c30d2f520b6d4ae1dbdddaaf08708939f",
         "txOut": "016d521c38ec1ea15734ae22b7c46064412829c0d0579f0a713d1c04ede979026f01000000000001e24000160014272f557c30d2f520b6d4ae1dbdddaaf08708939f",
+        "commitments": {
+          "asset": "016d521c38ec1ea15734ae22b7c46064412829c0d0579f0a713d1c04ede979026f",
+          "value": "01000000000001e240",
+          "nonce": "00"
+        },
         "confidential": false,
         "spendable": true
       }
@@ -591,7 +690,7 @@ is already authorized by the request context.
 |-
 | <code>curve</code> || String || Yes || Supported value: <code>nist256p1</code>.
 |-
-| <code>index</code> || Integer || No || The identity-key index. Default is <code>0</code>.
+| <code>index</code> || Integer || No || The identity-key index, from <code>0</code> to <code>4294967295</code>. Default is <code>0</code>.
 |}
 
 {| class="wikitable"
@@ -647,7 +746,18 @@ It follows [https://github.com/satoshilabs/slips/blob/master/slip-0017.md SLIP-0
 
 Wallets MUST validate that <code>theirPublicKey</code> is a valid point on <code>nist256p1</code> and MUST reject invalid,
 low-order, or unsupported public keys. Wallets MUST display the identity string, counterparty key fingerprint,
-curve, index, and domain-separation context before approval unless the exact request is already authorized by the request context.
+curve, index, and domain-separation context before approval, on every request.
+
+The wallet computes the returned key as:
+
+<pre>
+shared_point = ECDH(identity_private_key, theirPublicKey)
+shared_key   = HKDF-SHA256(IKM = x_coordinate(shared_point), salt = kdfSalt, info = kdfInfo, L = 32)
+</pre>
+
+where <code>identity_private_key</code> is derived by the [https://github.com/satoshilabs/slips/blob/master/slip-0017.md SLIP-0017]
+path for <code>identity</code> and <code>index</code>, and <code>x_coordinate</code> is the 32-byte big-endian X coordinate.
+<code>kdfSalt</code> MAY be empty. <code>kdfInfo</code> MUST NOT be empty.
 
 {| class="wikitable"
 ! Parameter !! Type !! Required !! Description
@@ -658,7 +768,7 @@ curve, index, and domain-separation context before approval unless the exact req
 |-
 | <code>theirPublicKey</code> || String || Yes || The counterparty's uncompressed 65-byte public key as 130 lowercase hex characters without <code>0x</code>.
 |-
-| <code>index</code> || Integer || No || The identity-key index. Default is <code>0</code>.
+| <code>index</code> || Integer || No || The identity-key index, from <code>0</code> to <code>4294967295</code>. Default is <code>0</code>.
 |-
 | <code>kdf</code> || String || Yes || Supported value: <code>hkdf-sha256</code>.
 |-
@@ -727,8 +837,14 @@ Example result:
 This method is used to sign a caller-provided challenge with the deterministic identity-signing key.
 It follows [https://github.com/satoshilabs/slips/blob/master/slip-0013.md SLIP-0013].
 This method is used for an identity proof and MUST NOT be displayed or interpreted as transaction approval.
-Wallets MUST display the identity string, challenge summary, curve, and index before approval unless the exact
-signing request is already authorized by the request context.
+Wallets MUST display the identity string, challenge summary, curve, and index before approval, on every request.
+
+The signed digest depends on the identity scheme:
+
+* For an <code>ssh://</code> identity, the wallet signs <code>SHA256(challenge)</code>, and <code>challenge</code> MAY have any non-zero length.
+* For any other identity, <code>challenge</code> MUST be exactly 32 bytes and the wallet signs it as the digest itself.
+
+Wallets MUST reject a challenge that does not meet these rules.
 
 {| class="wikitable"
 ! Parameter !! Type !! Required !! Description
@@ -737,9 +853,9 @@ signing request is already authorized by the request context.
 |-
 | <code>curve</code> || String || Yes || Supported value: <code>nist256p1</code>.
 |-
-| <code>challenge</code> || String || Yes || The challenge bytes as lowercase hex without <code>0x</code>. The byte length MAY depend on the wallet implementation.
+| <code>challenge</code> || String || Yes || The non-empty challenge bytes as lowercase hex without <code>0x</code>. See the length rules above.
 |-
-| <code>index</code> || Integer || No || The identity-key index. Default is <code>0</code>.
+| <code>index</code> || Integer || No || The identity-key index, from <code>0</code> to <code>4294967295</code>. Default is <code>0</code>.
 |}
 
 {| class="wikitable"
@@ -755,7 +871,7 @@ signing request is already authorized by the request context.
 |-
 | <code>publicKey</code> || String || Yes || The uncompressed 65-byte public key as 130 lowercase hex characters without <code>0x</code>.
 |-
-| <code>signature</code> || String || Yes || The identity signature as lowercase hex without <code>0x</code>.
+| <code>signature</code> || String || Yes || The 65-byte identity signature as 130 lowercase hex characters without <code>0x</code>: a <code>00</code> byte followed by the 64-byte compact ECDSA signature (32-byte <code>r</code>, then 32-byte low <code>s</code>), as SLIP-0013 encodes it.
 |}
 
 Example request:
@@ -813,6 +929,9 @@ The method MUST ignore signing inputs that were not requested.
 During the signing process, a PSET can contain Simplicity inputs or any other inputs for which the wallet cannot provide valid witness data.
 Therefore, if the user requests signing for such an input, the wallet MUST return an error.
 
+Wallets MUST reject the request, without asking the user, if a <code>signInputs</code> entry names an input index the PSET does not have
+or an input that does not spend an output of the connected account.
+
 Each <code>signInputs</code> entry has the following fields:
 
 {| class="wikitable"
@@ -820,16 +939,17 @@ Each <code>signInputs</code> entry has the following fields:
 |-
 | <code>index</code> || Integer || Yes || The input index in the PSET.
 |-
-| <code>address</code> || String || Yes || Liquid confidential or unconfidential address whose script identifies the spend key for this input. If a confidential address is supplied, the wallet MUST use only its script address component for spend-key selection.
+| <code>address</code> || String || No || Liquid confidential or unconfidential address of the output this input spends. It is a hint for the dapp's own bookkeeping. Wallets MUST NOT use it to decide ownership or select a spend key, and MAY reject the request if it does not match the input's previous-output script.
 |-
 | <code>sighashTypes</code> || Integer[] || No || The allowed signature hash modes for this input. Each value MUST be a fully encoded standard Elements ECDSA sighash integer from the table below. Default is <code>[1]</code>.
 |}
 
 The signature hash mode applies to a single PSET input.
 The <code>sighashTypes</code> array is the set of modes the requester permits the wallet to use for the corresponding <code>signInputs</code> entry.
-If the PSET input already declares a sighash type, that value MUST be included in <code>sighashTypes</code>;
-otherwise the wallet MUST reject the request.
-If the PSET input does not declare a sighash type, the wallet MUST sign with one of the permitted values and SHOULD prefer <code>1</code> when it is permitted.
+If the PSET input declares a sighash type, the wallet MUST sign with that type.
+If the PSET input does not declare a sighash type, the wallet MUST treat it as <code>1</code> (<code>SIGHASH_ALL</code>).
+In both cases the resulting type MUST be included in <code>sighashTypes</code>; otherwise the wallet MUST reject the request without asking the user.
+Wallets SHOULD explain to the user what any type other than <code>1</code> lets others change in the transaction.
 
 <code>128</code> (<code>0x80</code>) is the <code>SIGHASH_ANYONECANPAY</code> flag.
 It is listed here because it changes the meaning of the complete sighash mode, but it is not a complete mode by itself.
@@ -861,10 +981,32 @@ Wallets MUST reject bare <code>128</code> in <code>sighashTypes</code>.
 | <code>txid</code> || String || Conditional || The transaction ID as 64 lowercase hex characters. This field MUST be returned if the transaction was broadcast.
 |}
 
-Wallets MUST verify that each listed <code>address</code> corresponds to the input's previous-output script or
-to a descriptor path controlled by the connected wallet.
+Wallets MUST determine which inputs and outputs belong to the connected account from their own descriptor and wallet state.
+Wallets MUST NOT trust BIP-32 derivation paths, key origins, or other ownership data that the dapp wrote into the PSET,
+and MUST derive the signing keys themselves.
 Wallets MUST verify all confidential transaction data needed for safe signing from the PSET and wallet policy.
 This method does not define separate asset metadata, review hints, output hints, or trusted-commitment fields.
+
+A dapp MAY send a PSET whose outputs are not blinded yet, so that it never needs the wallet's blinding secrets.
+Wallets MAY complete such a PSET before review:
+
+# The wallet adds the witness UTXO of each input that spends an output of the connected account.
+# If every output that carries a blinding public key is still explicit, the wallet blinds all of them, using the blinding secrets of its own inputs and the explicit values of the other inputs.
+
+Wallets that complete blinding MUST reject the request if:
+
+* any input is already signed or finalized; or
+* an input that does not belong to the connected account lacks its witness UTXO.
+
+Multi-party blinding is optional and wallets that do not support it MAY reject the request if:
+
+* only some of the outputs that carry a blinding public key are blinded;
+* the PSET already carries blinding contributions; or
+* an input that does not belong to the connected account is confidential, because the wallet does not hold its blinding secrets.
+
+Wallets MUST review, sign, and return the completed PSET, not the one the dapp sent.
+For an output that the dapp sent already blinded and that does not belong to the connected account, the wallet cannot verify
+the asset and amount. Wallets MUST show such an output as unverified rather than guess its contents.
 
 Wallets MUST display the requested input indexes, allowed sighash modes, broadcast flag, and wallet-computed
 net asset movement before approval. Wallets MUST reject the request if they cannot compute a safe review of
@@ -876,6 +1018,8 @@ descriptor blinding private keys, asset blinding factors, value blinding factors
 When signing a PSET constructed from <code>getUTXOs</code> results, wallets MUST verify that each
 signed input still refers to a known wallet UTXO and that the PSET previous-output data matches wallet state.
 If <code>broadcast</code> is <code>true</code>, wallets MAY broadcast only after the transaction is complete and user approval covers broadcast.
+If <code>broadcast</code> is <code>false</code>, wallets SHOULD treat the signed wallet inputs as pending, so that a later request does not spend them twice
+before the dapp broadcasts the transaction or the inputs are spent elsewhere.
 
 Example request:
 
@@ -947,7 +1091,14 @@ SHA256d(0x18 || "Bitcoin Signed Message:\n" || CompactSize(message_byte_length) 
 </pre>
 
 For <code>protocol = ecdsa</code>, <code>signature</code> MUST be the 65-byte recoverable ECDSA signature encoded as
-lowercase hex without <code>0x</code>. For <code>protocol = bip322</code>, the wallet SHOULD implement the
+lowercase hex without <code>0x</code>: the 32-byte <code>r</code>, the 32-byte <code>s</code>, and a final byte holding
+the recovery identifier from <code>0</code> to <code>3</code>.
+
+Wallets MUST reject an <code>address</code> that does not belong to the connected account or to the active Liquid or Elements chain.
+Support for <code>bip322</code> is optional. Wallets that do not support it MUST reject the request with
+<code>reason = "unsupported_message_signing_protocol"</code> and MUST NOT fall back to another protocol.
+
+For <code>protocol = bip322</code>, the wallet SHOULD implement the
 generic message-signing construction defined by [https://github.com/bitcoin/bips/blob/master/bip-0322.mediawiki BIP-322].
 The <code>signature</code> field MUST be the [https://github.com/bitcoin/bips/blob/master/bip-0322.mediawiki BIP-322]
 signature string, including the required variant prefix such as <code>smp</code>, <code>ful</code>, or <code>pof</code>.
@@ -986,57 +1137,188 @@ Example result:
 
 ===<code>processConfidentialTransaction</code>===
 
-This method is optional. It delegates the request and response shapes to the Wallet ABI transaction creation protocol.
+This method is optional. It asks the wallet to perform one action of a contract described by a
+Tx Manifest. The dapp sends the manifest, the program sources it references,
+and the action arguments. The wallet builds the whole transaction itself.
 
-Wallets that support this method MUST implement it as described by the
-[https://github.com/KyrylR/ELIPs/blob/c946695f75f98477008bad0059d2894696bbaadd/elip-wallet-abi.mediawiki Wallet ABI Transaction Creation Protocol].
-The JSON-RPC request MUST carry the Wallet ABI transaction request object.
-The JSON-RPC result MUST carry the Wallet ABI transaction response object.
-Wallets MUST reject requests whose Wallet ABI version, account scope, chain ID, or approval requirements are not supported or authorized.
+Wallets that support this method MUST interpret the request as the Tx Manifest ELIP defines.
+The meaning of <code>manifest</code>, <code>action</code>, <code>params</code>, <code>instance</code>, and <code>state</code> is defined there and not repeated here.
+In particular, the wallet:
 
-<!-- TODO: The Wallet ABI reference above is provisional; before this ELIP is finalized, replace it with a canonical Wallet ABI ELIP or upstream repository reference. -->
+# compiles every program the action touches from <code>contractSources</code> and rejects the request if a compiled program does not match the hash the manifest declares;
+# checks the action against the chain state, selects the wallet's coins, creates change, blinds the outputs, and sets the fee;
+# shows the user what every input and output does, following the Simplicity Clear Signing ELIP; and
+# signs only the inputs that spend the connected account's outputs, after user approval.
+
+Wallets MUST reject the request if the manifest's chain does not match the active Liquid or Elements chain,
+or if they cannot establish any part of the transaction on their own. Wallets MUST NOT accept a transaction or PSET built by the dapp through this method.
+The transaction that the wallet signs MUST be the one the user reviewed, including its fee.
+
+{| class="wikitable"
+! Parameter !! Type !! Required !! Description
+|-
+| <code>manifest</code> || Object || Yes || The Tx Manifest.
+|-
+| <code>contractSources</code> || Object || Yes || A map from each source path the manifest references to the SimplicityHL program source.
+|-
+| <code>action</code> || String || Yes || The name of the manifest action to perform.
+|-
+| <code>params</code> || Object || No || The action parameters. Default is an empty object.
+|-
+| <code>instance</code> || Object || No || The contract instance the action works on, as the Tx Manifest ELIP defines.
+|-
+| <code>state</code> || Object || No || The contract state the action reads, as the Tx Manifest ELIP defines.
+|-
+| <code>broadcast</code> || Boolean || No || If <code>true</code>, the wallet broadcasts the signed transaction. Default is <code>false</code>.
+|}
+
+{| class="wikitable"
+! Result field !! Type !! Required !! Description
+|-
+| <code>txid</code> || String || Yes || The transaction ID as 64 lowercase hex characters.
+|-
+| <code>transactionHex</code> || String || Yes || The signed transaction as lowercase hex without <code>0x</code>.
+|-
+| <code>feeSats</code> || String || Yes || The fee paid in the policy asset, as a decimal string.
+|-
+| <code>broadcast</code> || Boolean || Yes || Indicates whether the wallet broadcast the transaction.
+|-
+| <code>deployment</code> || Object || No || The fields of the contract instance the action created, keyed by field name, when the action creates one.
+|-
+| <code>issuances</code> || Array || No || One entry per asset issuance in the transaction. Each entry contains <code>input</code> (the manifest input ID), <code>entropy</code>, <code>issuedAsset</code>, and <code>reissuanceToken</code>, the last three as lowercase hex.
+|}
+
+If <code>broadcast</code> is <code>false</code>, wallets SHOULD treat the spent wallet coins as pending, as for <code>signPset</code>.
+
+Example request, with the manifest and the program source shortened:
+
+<pre>
+{
+  "id": 11,
+  "jsonrpc": "2.0",
+  "method": "processConfidentialTransaction",
+  "params": {
+    "manifest": { "manifest_version": "0.3.1", "protocol": "p2pk-simplicity", "chain": "liquid", "...": "..." },
+    "contractSources": { "./p2pk.simf": "fn main() { ... }" },
+    "action": "Pay",
+    "params": {
+      "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+      "amount_sat": 1000
+    },
+    "broadcast": true
+  }
+}
+</pre>
+
+Example result, with the transaction shortened:
+
+<pre>
+{
+  "id": 11,
+  "jsonrpc": "2.0",
+  "result": {
+    "txid": "f007551f169722ce74104d6673bd46ce193c624b8550889526d1b93820d725f7",
+    "transactionHex": "0200000001...",
+    "feeSats": "41",
+    "broadcast": true
+  }
+}
+</pre>
 
 ==Events==
 
 ===<code>bip122_walletDescriptorChanged</code>===
 
-This event is used by wallets to notify dapps that descriptor metadata for the connected Liquid account changed.
-The event data has the same shape as the <code>getWalletDescriptor</code> result.
+This event tells dapps that the account or chain behind their session changed, so that descriptors, addresses, balances,
+and UTXOs they read earlier may be stale. It is a signal only. A dapp that needs the new values calls
+<code>getWalletDescriptor</code> or the other read methods again, under the usual permissions.
 
-Wallets SHOULD emit this event when the descriptor set for the connected account changes,
-when the account identifier for the connected account changes,
-or when the network policy asset ID changes because the wallet switched Liquid or Elements chains.
-Wallets MUST NOT emit <code>viewDescriptor</code>, view-capable descriptor material, or blinding secrets through this event.
-Descriptor entries in event data MUST be <code>publicWalletDescriptor</code> or <code>publicConfidentialDescriptor</code>
-and MUST match descriptor disclosure authorized for the request context.
+Wallets SHOULD emit this event when the user switches the active account, when the descriptor set of the active account changes,
+or when the wallet switches Liquid or Elements chains.
+Wallets MUST deliver the event only to dapps with an active session, and SHOULD deliver it only to sessions that requested it in <code>notifications</code>.
 
-Example event object:
+The event data MAY contain <code>chainId</code>, the [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144]
+chain ID of the newly active chain, when the chain changed. The event data MUST NOT contain descriptors, addresses, account identifiers,
+balances, or any other account state, because the dapp may not be authorized to read the new account.
+
+Example event object after a chain switch:
 
 <pre>
 {
   "name": "bip122_walletDescriptorChanged",
   "data": {
-    "chainId": "bip122:1466275836220db2944ca059a3a10ef6",
-    "accountIdentifier": "bip122:1466275836220db2944ca059a3a10ef6:b781-7bc7-db64-c3de-3937-7eb7-c9ab-f799",
-    "policyAssetId": "bip122:1466275836220db2944ca059a3a10ef6/elip144:6f0279e9ed041c3d710a9f57d0c02928416460c4b722ae3457a11eec381c526d",
-    "descriptors": [
-      {
-        "descriptorType": "publicWalletDescriptor",
-        "format": "bip380-bip389-multipath",
-        "branchLayout": "multipath",
-        "standardsUsed": ["bip-0032", "bip-0044", "slip-0044", "bip-0084", "bip-0380", "bip-0389"],
-        "descriptor": "elwpkh([73c5da0a/84'/1776'/0']xpub6CRFzUgHFDaiDAQFNX7VeV9JNPDRabq6NYSpzVZ8zW8ANUCiDdenkb1gBoEZuXNZb3wPc1SVcDXgD2ww5UBtTb8s8ArAbTkoRQ8qn34KgcY/<0;1>/*)#csxkmyvv",
-        "canDeriveScriptPubKeys": true,
-        "canDeriveConfidentialAddresses": false,
-        "canUnblindOutputs": false
-      }
-    ]
+    "chainId": "bip122:a771da8e52ee6ad581ed1e9a99825e5b"
   }
+}
+</pre>
+
+Example event object after an account switch:
+
+<pre>
+{
+  "name": "bip122_walletDescriptorChanged",
+  "data": {}
 }
 </pre>
 
 This profile specifies the event name and <code>data</code> shape. Envelope fields such as request identifiers,
 routing metadata, or delivery acknowledgements are outside this profile and are controlled by the implementation context.
+
+==Errors==
+
+Wallets report failures as JSON-RPC errors. Every error MUST carry an <code>error.data</code> object with a
+<code>reason</code> string, so that a dapp can tell, for example, a user rejection from a malformed request without parsing the message.
+Wallets MAY add further fields to <code>error.data</code>.
+
+{| class="wikitable"
+! Code !! Meaning
+|-
+| <code>-32602</code> || The request parameters are invalid, or the wallet refuses the request without asking the user.
+|-
+| <code>-32601</code> || The method is not supported.
+|-
+| <code>-32002</code> || The wallet cannot serve the request, for example because it cannot sync, derive, sign, or broadcast.
+|-
+| <code>-32000</code> || The user rejected the request. <code>reason</code> MUST be <code>user_rejected</code>.
+|-
+| <code>4100</code> || The session does not authorize the method or the account.
+|}
+
+The following <code>reason</code> values are defined by this profile:
+
+{| class="wikitable"
+! Reason !! Used when
+|-
+| <code>user_rejected</code> || The user declined the request.
+|-
+| <code>unauthorized</code> || The session does not grant the method, or the <code>account</code> parameter names an account outside the session.
+|-
+| <code>invalid_params</code> || The parameters do not match the method's schema.
+|-
+| <code>invalid_asset_id</code> || An asset ID is not a valid ELIP-0144 asset ID.
+|-
+| <code>asset_chain_mismatch</code> || An asset ID belongs to a different chain than the active one.
+|-
+| <code>invalid_transfer_request</code> || A <code>sendTransfer</code> request is invalid, for example a zero amount or a recipient on another network.
+|-
+| <code>unsupported_memo</code> || A <code>sendTransfer</code> request carries a memo that the wallet does not support.
+|-
+| <code>unsupported_descriptor_type</code> || The requested <code>descriptorType</code> is not supported.
+|-
+| <code>unsupported_descriptor_format</code> || None of the requested descriptor formats is supported.
+|-
+| <code>unsupported_message_signing_protocol</code> || The requested <code>signMessage</code> protocol is not supported.
+|-
+| <code>invalid_message_signing_request</code> || A <code>signMessage</code> request is invalid.
+|-
+| <code>invalid_identity_request</code> || An identity method request is invalid, for example a wrong challenge length.
+|-
+| <code>invalid_pset_request</code> || A <code>signPset</code> request is invalid or refused, for example an input that is not the account's or a sighash type that was not permitted.
+|-
+| <code>invalid_manifest_request</code> || A <code>processConfidentialTransaction</code> request is invalid or refused.
+|}
+
+Wallets MAY define further reasons for failures not listed here.
 
 ==Rationale==
 
@@ -1085,18 +1367,32 @@ PSET signing can expose more than signatures if a wallet adds wallet-derived bli
 The signing method therefore requires wallet-side review and requires wallets to redact or reject returned PSETs
 that would expose wallet-derived blinding secrets.
 
+===Wallet-decided ownership and blinding===
+
+Ownership data inside a PSET, such as BIP-32 derivations, is written by whoever built the PSET.
+If a wallet trusted it, a dapp could make a foreign input look like the user's, or hide a wallet output among foreign ones in the review.
+The wallet therefore decides ownership from its own descriptor and ignores the dapp's claims, including <code>signInputs[].address</code>.
+
+A dapp that blinds the outputs itself needs the blinding secrets of the wallet's inputs, which this profile never discloses.
+Letting the wallet complete the blinding keeps those secrets in the wallet and lets the wallet verify every output it blinded.
+
+===Descriptor-change event as a signal===
+
+The event carries no account state. A dapp with a session may not be authorized to read the account the user switched to,
+and pushing descriptors in the event would bypass the per-method approval that <code>getWalletDescriptor</code> requires.
+
 ===Identity shared keys===
 
 The shared-key method returns an application key, not raw ECDH output.
 Requiring HKDF-SHA256 and caller-provided domain-separation data prevents the same raw ECDH value
 from being reused across protocols or origins.
 
-===Wallet ABI delegation===
+===Tx Manifest contract actions===
 
-<code>processConfidentialTransaction</code> is delegated to the Wallet ABI transaction creation protocol to
-avoid duplicating a larger confidential transaction schema in this profile.
-This ELIP specifies the JSON-RPC binding and leaves account scoping, ABI versioning, transaction approval,
-result shape, and artifact redaction rules to that protocol.
+Signing a PSET that a dapp built for a Simplicity contract is close to blind signing: the wallet sees scripts and amounts,
+but not what the contract does with them. With <code>processConfidentialTransaction</code> the dapp sends the manifest and the
+program sources instead. The wallet compiles the programs itself, builds the transaction, and can explain every input and output to the user.
+This profile defines only the JSON-RPC binding and leaves the manifest semantics to the Tx Manifest ELIP, so the two do not drift apart.
 
 ==Security Considerations==
 
