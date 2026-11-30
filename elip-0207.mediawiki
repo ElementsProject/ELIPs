@@ -61,9 +61,13 @@ The following terms are used throughout this ELIP.
 |-
 | Public wallet descriptor || An ordinary Liquid/Elements output descriptor with public spend-key and no <code>ct(...)</code> wrapper. It can derive scriptPubKeys and unconfidential addresses. It cannot derive confidential addresses, unblind outputs, or spend funds.
 |-
-| Account identifier || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] Liquid account ID for the connected wallet account: <code>chain_id + ":" + dwid</code>. This value is used in <code>accountIdentifier</code> result fields and in <code>account</code> request parameters.
+| Account identifier || The origin-scoped identifier of the connected wallet account: <code>chain_id + ":" + scoped_id</code>, in the [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] account ID syntax. Each session origin gets a different value for the same account. This value is used in <code>accountIdentifier</code> result fields and in <code>account</code> request parameters.
 |-
-| DWID || The Deterministic Wallet IDentifier defined by [https://github.com/ElementsProject/ELIPs/blob/main/elip-0152.mediawiki ELIP-0152]. In this profile, the DWID component of an account identifier MUST identify the same wallet descriptor set as the public wallet descriptor returned for the connected account.
+| Global account identifier || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] Liquid account ID <code>chain_id + ":" + dwid</code>. It is the same for every dapp and is returned only by <code>getWalletDescriptor</code>.
+|-
+| DWID || The Deterministic Wallet IDentifier defined by [https://github.com/ElementsProject/ELIPs/blob/main/elip-0152.mediawiki ELIP-0152]. In this profile, the DWID MUST identify the same wallet descriptor set as the public wallet descriptor returned for the connected account.
+|-
+| Session origin || The origin of the dapp, as authenticated by the transport for the session: for a browser extension, the origin of the top-level page that the browser reports; for a relayed transport, the origin that the transport verified, such as the WalletConnect Verify API. It is serialized as the [https://www.rfc-editor.org/rfc/rfc6454 RFC 6454] ASCII origin, for example <code>https://app.example</code>.
 |-
 | Connected account || The account identifier authorized for the active request or connection context.
 |-
@@ -126,20 +130,33 @@ where <code>true</code> marks a method that runs without a prompt. The property 
 
 ===Account identifier===
 
-A Liquid wallet account identifier in this profile is the [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] account ID:
+A Liquid wallet account identifier in this profile is scoped to the session origin, so that two dapps cannot link the same user by comparing identifiers.
+It uses the [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] account ID syntax with an origin-scoped value in place of the DWID:
 
 <pre>
-account_identifier = chain_id + ":" + dwid
-chain_id           = "bip122:" + first_32_lowercase_hex_characters_of_genesis_block_hash
-dwid               = Deterministic Wallet IDentifier as defined by ELIP-0152
+account_identifier        = chain_id + ":" + scoped_id
+global_account_identifier = chain_id + ":" + dwid
+chain_id                  = "bip122:" + first_32_lowercase_hex_characters_of_genesis_block_hash
+dwid                      = Deterministic Wallet IDentifier as defined by ELIP-0152
+scoped_id                 = format_dwid(first_16_bytes(tagged_hash("LiquidWalletRPC/account", dwid_bytes || origin_bytes)))
 </pre>
 
-The <code>account</code> request parameter, where present, MUST contain this full <code>account_identifier</code> value.
+where <code>tagged_hash(tag, msg) = SHA256(SHA256(tag) || SHA256(tag) || msg)</code> as defined by
+[https://github.com/bitcoin/bips/blob/master/bip-0340.mediawiki BIP-340], <code>dwid_bytes</code> are the 16 bytes of the DWID,
+<code>origin_bytes</code> is the UTF-8 encoding of the session origin, and <code>format_dwid</code> renders 16 bytes the way
+[https://github.com/ElementsProject/ELIPs/blob/main/elip-0152.mediawiki ELIP-0152] renders a DWID: lowercase hex in eight groups of four characters separated by <code>-</code>.
+
+The <code>account</code> request parameter, where present, MUST contain the full <code>account_identifier</code> given to that session.
 Wallets and dapps MUST follow these rules:
 
-# Dapps MUST display and persist this account identifier as the connected account.
+# Wallets MUST use the account identifier for the session origin in CAIP-25 session <code>accounts</code>, in every <code>accountIdentifier</code> result field, and when resolving the <code>account</code> parameter.
+# Wallets MUST NOT return the global account identifier from any method other than <code>getWalletDescriptor</code>.
+# Dapps MUST display and persist the account identifier as the connected account.
 # Wallets MUST only offer account identifiers that belong to the active Liquid or Elements chain.
-# Dapps MUST NOT treat this identifier as a receive address, a balance handle, or a sufficient description of the wallet's UTXO set.
+# Dapps MUST NOT treat the account identifier as a receive address, a balance handle, or a sufficient description of the wallet's UTXO set.
+
+If the transport cannot authenticate the dapp's origin, wallets MUST still derive the identifier from the origin the dapp claims.
+A dapp that claims another dapp's origin then learns only that dapp's identifier for the same user, never any key or funds.
 
 The <code>chain_id</code> prefix identifies the network. Liquid mainnet uses <code>bip122:1466275836220db2944ca059a3a10ef6</code>.
 Liquid testnet uses <code>bip122:a771da8e52ee6ad581ed1e9a99825e5b</code>.
@@ -149,9 +166,15 @@ chain identifier derived from their own genesis block hash.
 Example account identifier values:
 
 <pre>
-public_wallet_descriptor = elwpkh([73c5da0a/84'/1776'/0']xpub6CRFzUgHFDaiDAQFNX7VeV9JNPDRabq6NYSpzVZ8zW8ANUCiDdenkb1gBoEZuXNZb3wPc1SVcDXgD2ww5UBtTb8s8ArAbTkoRQ8qn34KgcY/<0;1>/*)#csxkmyvv
-dwid                     = b781-7bc7-db64-c3de-3937-7eb7-c9ab-f799
-account_identifier       = bip122:1466275836220db2944ca059a3a10ef6:b781-7bc7-db64-c3de-3937-7eb7-c9ab-f799
+public_wallet_descriptor  = elwpkh([73c5da0a/84'/1776'/0']xpub6CRFzUgHFDaiDAQFNX7VeV9JNPDRabq6NYSpzVZ8zW8ANUCiDdenkb1gBoEZuXNZb3wPc1SVcDXgD2ww5UBtTb8s8ArAbTkoRQ8qn34KgcY/<0;1>/*)#csxkmyvv
+dwid                      = b781-7bc7-db64-c3de-3937-7eb7-c9ab-f799
+global_account_identifier = bip122:1466275836220db2944ca059a3a10ef6:b781-7bc7-db64-c3de-3937-7eb7-c9ab-f799
+
+session origin            = https://app.example
+account_identifier        = bip122:1466275836220db2944ca059a3a10ef6:28dd-b5cf-3ce8-7b7d-52aa-4c78-9a72-334f
+
+session origin            = https://other.example
+account_identifier        = bip122:1466275836220db2944ca059a3a10ef6:e2b9-63b3-3680-4093-2042-7b1a-a4c7-d94d
 </pre>
 
 ===Derivation paths and descriptors===
@@ -221,6 +244,24 @@ The recognized descriptor format profiles are:
 
 Future ELIPs MAY define additional descriptor format profiles.
 
+===Identity URIs===
+
+The identity methods (<code>getIdentityPublicKey</code>, <code>getIdentitySharedKey</code>, and <code>signIdentity</code>) derive a key from the
+identity URI in the request, as [https://github.com/satoshilabs/slips/blob/master/slip-0013.md SLIP-0013] and
+[https://github.com/satoshilabs/slips/blob/master/slip-0017.md SLIP-0017] define. To stop one dapp from obtaining or using
+another dapp's identity key, wallets MUST bind the identity URI to the session origin:
+
+# If the session origin uses the <code>http</code> or <code>https</code> scheme, the identity URI MUST use the same scheme, host, and port as the session origin, after omitting the scheme's default port. The user and path parts of the URI are not restricted.
+# If the session origin uses the <code>http</code> or <code>https</code> scheme, wallets MUST reject identity URIs with any other scheme, such as <code>ssh://</code> or <code>gpg://</code>.
+# If the session origin uses another scheme, for example a native application served by a wallet SDK, wallets MAY accept identity URIs with other schemes and MUST show the identity URI before approval.
+
+Wallets MUST reject a request that breaks these rules with <code>reason = "identity_origin_mismatch"</code>, without asking the user.
+If the transport cannot authenticate the dapp's origin, wallets MUST tell the user in the approval prompt that the origin is unverified,
+and MUST ask on every identity request, including <code>getIdentityPublicKey</code>.
+
+For example, a dapp at <code>https://app.example</code> may use <code>https://satoshi@app.example/login</code>,
+but not <code>https://satoshi@other.example/login</code> or <code>ssh://satoshi@app.example</code>.
+
 ==RPC methods==
 
 ===<code>sendTransfer</code>===
@@ -263,7 +304,7 @@ Example request:
   "jsonrpc": "2.0",
   "method": "sendTransfer",
   "params": {
-    "account": "bip122:1466275836220db2944ca059a3a10ef6:b781-7bc7-db64-c3de-3937-7eb7-c9ab-f799",
+    "account": "bip122:1466275836220db2944ca059a3a10ef6:28dd-b5cf-3ce8-7b7d-52aa-4c78-9a72-334f",
     "recipientAddress": "lq1qqfk0uw9vlmqlggzs7cxmw49x8ks37l87udspmpt3ssgxjrkqqlww63xvus3c5gaz89r2kd393c4fvurwxf06qj87y2kd3vsln",
     "amount": "123000000",
     "memo": "4c69717569642057616c6c6574205250432050726f66696c65"
@@ -317,7 +358,9 @@ Allowed <code>descriptorFormat[].format</code> values are <code>bip380-bip389-mu
 |-
 | <code>chainId</code> || String || Yes || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] chain ID.
 |-
-| <code>accountIdentifier</code> || String || Yes || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] account ID for the connected account.
+| <code>accountIdentifier</code> || String || Yes || The origin-scoped account identifier of the connected account.
+|-
+| <code>globalAccountIdentifier</code> || String || Yes || The global account identifier, <code>chain_id + ":" + dwid</code>, of the returned descriptor set.
 |-
 | <code>policyAssetId</code> || String || Yes || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] asset ID of the network policy asset.
 |-
@@ -361,8 +404,9 @@ Dapps MUST verify descriptor checksums before using returned descriptors.
 
 Wallets MUST NOT return private spend keys, spend descriptors, master blinding keys, descriptor blinding private keys,
 descriptor blinding xprvs, asset blinding factors, value blinding factors, shared nonces, or per-address private blinding keys.
-Wallets MUST return the [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] account identifier
-for the same descriptor set as the returned public wallet descriptor, even when returning a public confidential descriptor.
+The <code>globalAccountIdentifier</code> MUST carry the DWID of the same descriptor set as the returned public wallet descriptor,
+even when returning a public confidential descriptor. A dapp holding the descriptor can compute this value itself,
+so returning it discloses nothing more than the descriptor already does.
 
 If no requested format is supported or permitted by wallet policy, the wallet MUST return a JSON-RPC error
 with <code>reason = "unsupported_descriptor_format"</code> and SHOULD include the requested and supported format profile names in <code>error.data</code>.
@@ -392,7 +436,8 @@ Example result:
   "jsonrpc": "2.0",
   "result": {
     "chainId": "bip122:1466275836220db2944ca059a3a10ef6",
-    "accountIdentifier": "bip122:1466275836220db2944ca059a3a10ef6:b781-7bc7-db64-c3de-3937-7eb7-c9ab-f799",
+    "accountIdentifier": "bip122:1466275836220db2944ca059a3a10ef6:28dd-b5cf-3ce8-7b7d-52aa-4c78-9a72-334f",
+    "globalAccountIdentifier": "bip122:1466275836220db2944ca059a3a10ef6:b781-7bc7-db64-c3de-3937-7eb7-c9ab-f799",
     "policyAssetId": "bip122:1466275836220db2944ca059a3a10ef6/elip144:6f0279e9ed041c3d710a9f57d0c02928416460c4b722ae3457a11eec381c526d",
     "descriptors": [
       {
@@ -458,7 +503,7 @@ descriptor blinding private keys, or view-capable descriptor material.
 |-
 | <code>chainId</code> || String || Yes || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] chain ID.
 |-
-| <code>accountIdentifier</code> || String || Yes || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] account ID for the connected account.
+| <code>accountIdentifier</code> || String || Yes || The origin-scoped account identifier of the connected account.
 |-
 | <code>address</code> || String || Yes || The Liquid address.
 |-
@@ -491,7 +536,7 @@ Example result:
   "jsonrpc": "2.0",
   "result": {
     "chainId": "bip122:1466275836220db2944ca059a3a10ef6",
-    "accountIdentifier": "bip122:1466275836220db2944ca059a3a10ef6:b781-7bc7-db64-c3de-3937-7eb7-c9ab-f799",
+    "accountIdentifier": "bip122:1466275836220db2944ca059a3a10ef6:28dd-b5cf-3ce8-7b7d-52aa-4c78-9a72-334f",
     "address": "ex1qyuh42lps6t6jpdk54cwmmhd27zrs3yulrc7t5a",
     "confidential": false,
     "index": 0
@@ -524,7 +569,7 @@ asset blinding factors, value blinding factors, shared nonces, or view-capable d
 |-
 | <code>chainId</code> || String || Yes || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] chain ID.
 |-
-| <code>accountIdentifier</code> || String || Yes || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] account ID for the connected account.
+| <code>accountIdentifier</code> || String || Yes || The origin-scoped account identifier of the connected account.
 |-
 | <code>policyAssetId</code> || String || Yes || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] asset ID of the network policy asset.
 |-
@@ -554,7 +599,7 @@ Example result:
   "jsonrpc": "2.0",
   "result": {
     "chainId": "bip122:1466275836220db2944ca059a3a10ef6",
-    "accountIdentifier": "bip122:1466275836220db2944ca059a3a10ef6:b781-7bc7-db64-c3de-3937-7eb7-c9ab-f799",
+    "accountIdentifier": "bip122:1466275836220db2944ca059a3a10ef6:28dd-b5cf-3ce8-7b7d-52aa-4c78-9a72-334f",
     "policyAssetId": "bip122:1466275836220db2944ca059a3a10ef6/elip144:6f0279e9ed041c3d710a9f57d0c02928416460c4b722ae3457a11eec381c526d",
     "assetId": "bip122:1466275836220db2944ca059a3a10ef6/elip144:6f0279e9ed041c3d710a9f57d0c02928416460c4b722ae3457a11eec381c526d",
     "balance": "123456"
@@ -587,7 +632,7 @@ value blinding factors, shared nonces, or view-capable descriptor material.
 |-
 | <code>chainId</code> || String || Yes || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] chain ID.
 |-
-| <code>accountIdentifier</code> || String || Yes || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] account ID for the connected account.
+| <code>accountIdentifier</code> || String || Yes || The origin-scoped account identifier of the connected account.
 |-
 | <code>policyAssetId</code> || String || Yes || The [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144] asset ID of the network policy asset.
 |-
@@ -650,7 +695,7 @@ Example result:
   "jsonrpc": "2.0",
   "result": {
     "chainId": "bip122:1466275836220db2944ca059a3a10ef6",
-    "accountIdentifier": "bip122:1466275836220db2944ca059a3a10ef6:b781-7bc7-db64-c3de-3937-7eb7-c9ab-f799",
+    "accountIdentifier": "bip122:1466275836220db2944ca059a3a10ef6:28dd-b5cf-3ce8-7b7d-52aa-4c78-9a72-334f",
     "policyAssetId": "bip122:1466275836220db2944ca059a3a10ef6/elip144:6f0279e9ed041c3d710a9f57d0c02928416460c4b722ae3457a11eec381c526d",
     "assetId": "bip122:1466275836220db2944ca059a3a10ef6/elip144:6f0279e9ed041c3d710a9f57d0c02928416460c4b722ae3457a11eec381c526d",
     "utxos": [
@@ -686,7 +731,7 @@ is already authorized by the request context.
 {| class="wikitable"
 ! Parameter !! Type !! Required !! Description
 |-
-| <code>identity</code> || String || Yes || The identity URI shown to the user.
+| <code>identity</code> || String || Yes || The identity URI shown to the user. It MUST be bound to the session origin as described in [[#Identity URIs|Identity URIs]].
 |-
 | <code>curve</code> || String || Yes || Supported value: <code>nist256p1</code>.
 |-
@@ -762,7 +807,7 @@ path for <code>identity</code> and <code>index</code>, and <code>x_coordinate</c
 {| class="wikitable"
 ! Parameter !! Type !! Required !! Description
 |-
-| <code>identity</code> || String || Yes || The identity URI shown to the user.
+| <code>identity</code> || String || Yes || The identity URI shown to the user. It MUST be bound to the session origin as described in [[#Identity URIs|Identity URIs]].
 |-
 | <code>curve</code> || String || Yes || Supported value: <code>nist256p1</code>.
 |-
@@ -849,7 +894,7 @@ Wallets MUST reject a challenge that does not meet these rules.
 {| class="wikitable"
 ! Parameter !! Type !! Required !! Description
 |-
-| <code>identity</code> || String || Yes || The identity URI shown to the user.
+| <code>identity</code> || String || Yes || The identity URI shown to the user. It MUST be bound to the session origin as described in [[#Identity URIs|Identity URIs]].
 |-
 | <code>curve</code> || String || Yes || Supported value: <code>nist256p1</code>.
 |-
@@ -1313,6 +1358,8 @@ The following <code>reason</code> values are defined by this profile:
 |-
 | <code>invalid_identity_request</code> || An identity method request is invalid, for example a wrong challenge length.
 |-
+| <code>identity_origin_mismatch</code> || An identity URI is not bound to the session origin.
+|-
 | <code>invalid_pset_request</code> || A <code>signPset</code> request is invalid or refused, for example an input that is not the account's or a sighash type that was not permitted.
 |-
 | <code>invalid_manifest_request</code> || A <code>processConfidentialTransaction</code> request is invalid or refused.
@@ -1325,12 +1372,32 @@ Wallets MAY define further reasons for failures not listed here.
 ===ELIP-0144 account identifiers===
 
 This profile uses the [https://github.com/ElementsProject/ELIPs/blob/main/elip-0144.mediawiki ELIP-0144]
-<code>chain_id:dwid</code> account ID form because Liquid accounts should not be represented by receive addresses.
-The DWID component identifies the wallet descriptor set without turning an address into a long-lived account handle.
+<code>chain_id:dwid</code> account ID syntax because Liquid accounts should not be represented by receive addresses.
+The DWID identifies the wallet descriptor set without turning an address into a long-lived account handle.
 
 For display, applications can abbreviate the account identifier by showing a short prefix of the <code>chain_id</code>
-and the start and end of the DWID, for example <code>14662758…0ef6:b781…f799</code>.
+and the start and end of the identifier, for example <code>14662758…0ef6:28dd…334f</code>.
 The full account identifier remains the value that is persisted and compared.
+
+===Origin-scoped account identifiers===
+
+The DWID is the same for every dapp, and dapps persist the account identifier. If every dapp received the DWID,
+any two dapps, or a provider they share, could link the same user across sites without the user agreeing to it.
+Hashing the DWID with the session origin gives each dapp a stable identifier that no other dapp can match.
+
+The global account identifier is still available through <code>getWalletDescriptor</code>, because a dapp holding
+the public wallet descriptor can compute the DWID anyway. Most dapps never need that grant.
+
+===Origin-bound identity keys===
+
+SLIP-0013 already derives a different key for each identity URI, but the URI comes from the request.
+Without a check, any dapp could ask for another dapp's identity URI, read its public key, and ask the user
+to sign that dapp's login challenge, with only the identity string in the prompt standing in the way.
+Binding the URI to the session origin gives each dapp its own key by default. A dapp can then use another dapp's key only
+by impersonating that dapp to the transport, which the browser or a verification service such as the WalletConnect Verify API checks.
+
+Non-web identity schemes such as <code>ssh://</code> have no web origin to compare with. A web page has no reason to request them,
+so they are rejected for web origins and left to transports that serve native applications.
 
 ===Descriptor format profiles===
 
@@ -1434,6 +1501,9 @@ In the worst case, authorized use of this profile can expose the account's deriv
 balances, and UTXO set at a particular point in time. Correct implementations of this profile do not return
 descriptors or other material with unblinding capabilities. This design is intended to prevent common privacy
 footguns in privacy-oriented Liquid applications.
+
+Account identifiers and identity keys are scoped to the session origin, so dapps cannot link a user across sites through them.
+Dapps that are granted <code>getWalletDescriptor</code>, or that see the same addresses or UTXOs, can still link the user through that data.
 
 ==Reference Implementation==
 
