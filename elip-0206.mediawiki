@@ -5,7 +5,7 @@
   Author: Kyrylo Riabov <kriabov@blockstream.com>
           Artem Chystiakov <achystiakov@blockstream.com>
   Comments-Summary: No comments yet.
-  Comments-URI: https://github.com/ElementsProject/ELIPs/pull/40
+  Comments-URI: https://github.com/ElementsProject/elips/wiki/Comments:ELIP-0206
   Status: Draft
   Type: Standards Track
   Created: 2026-06-09
@@ -16,8 +16,8 @@
 
 ===Abstract===
 
-This proposal gathers available resources on existing methods to attach and read metadata related to transaction.
-As well as, presents a way to interpret a general-purpose action of signing a transaction on the Liquid network to the user.
+This proposal gathers existing methods to attach and read metadata related to a transaction,
+and describes how a wallet explains to the user what signing a Liquid transaction does.
 
 It helps users understand the consequences of signing a particular transaction and lowers the risk of blind signing
 as much as possible within provided trust assumptions.
@@ -43,16 +43,48 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 The wallet should show which assets and amounts the user is spending or receiving, so the user can recognize the intended asset and check for unrecognized spendings.
 It should also explain how the transaction affects the user's ability to spend those assets later, including any conditions attached to the new outputs.
 
-On Liquid, spending conditions can be written directly in [Bitcoin Script with Elements extensions](https://github.com/ElementsProject/elements/blob/c7e856fab1b0c4d37005e25c0940184d812a26a0/src/script/interpreter.cpp), expressed using [Miniscript](https://github.com/ElementsProject/elements-miniscript/blob/e6eca8bd52bdc397e7d386b481deb7be980683de/README.md), or written in [Simplicity](https://github.com/BlockstreamResearch/simplicity/blob/91d89bac54e9411281ee3b6e766a0ea20eb0a3d3/README.md).
+On Liquid, spending conditions can be written directly in [https://github.com/ElementsProject/elements/blob/c7e856fab1b0c4d37005e25c0940184d812a26a0/src/script/interpreter.cpp Bitcoin Script with Elements extensions], expressed using [https://github.com/ElementsProject/elements-miniscript/blob/e6eca8bd52bdc397e7d386b481deb7be980683de/README.md Miniscript], or written in [https://github.com/BlockstreamResearch/simplicity/blob/91d89bac54e9411281ee3b6e766a0ea20eb0a3d3/README.md Simplicity].
 Those can require a signature, multiple signatures, a waiting period, or restrictions on the outputs a transaction creates.
 Simplicity programs and the [https://github.com/ElementsProject/elements-miniscript/blob/e6eca8bd52bdc397e7d386b481deb7be980683de/src/extensions/introspect_ops.rs Elements extensions to Miniscript] can also constrain the assets, amounts, scripts, and structure of transaction inputs and outputs.
 For example, the [https://github.com/BlockstreamResearch/damp/blob/96db9a2226951fd1be57a9b1cfb4105ce4dcb2a3/paper/main.tex DAMP paper] describes Simplicity covenants that enforce issuer-defined blacklists, whitelists, and per-transaction payment limits for regulated assets.
 
 Liquid outputs can keep their assets and amounts confidential.
-Wallets should show which outputs use this protection and explain any privacy consequences by modifying those.
+Wallets should show which outputs use this protection and explain the privacy consequences of any output that does not.
+A wallet that cannot unblind a confidential output, or verify it through the PSET commitment proofs, MUST show its asset and amount as unverified rather than guess them.
 
-The wallet's explanation should distinguish its own checks from information it accepts from an application or registry, and identify any part it cannot explain.
+===Origin of each displayed fact===
+
+Every fact the wallet shows belongs to one of three classes, and the wallet SHOULD make the class visible:
+
+{| class="wikitable"
+! Class
+! Meaning
+! Examples
+|-
+| Checked
+| The wallet established the fact from the chain, the transaction, or its own keys.
+| An input spends a wallet output; a compiled program matches the script of the output it spends.
+|-
+| Computed
+| The wallet derived the fact from checked data.
+| The net asset movement of the account; the transaction fee.
+|-
+| Claimed
+| The fact comes from an application or registry, and the wallet did not establish the fact itself.
+| A manifest's description of an action; the asset and amount of an output another party blinded.
+|}
+
+A wallet MUST NOT present a claimed fact as checked.
+If a part of the transaction that moves the user's funds cannot be explained, the wallet SHOULD refuse the request rather than ask the user for approval.
+Other parts the wallet cannot explain MUST be marked unverified.
 See [[#Security_considerations|Security considerations]] for the risks involved.
+
+===Signature scope===
+
+A signature's hash type decides which parts of the transaction it commits to.
+For each signature, the wallet SHOULD show which inputs and outputs it covers.
+For any hash type other than <code>SIGHASH_ALL</code>, the wallet SHOULD explain what others can change after the user signs, for example adding inputs, or redirecting outputs the signature does not cover.
+A wallet MUST NOT sign with a hash type that the request did not declare for that input.
 
 ===Asset verification===
 
@@ -175,7 +207,10 @@ The draft currently defines only the Simplicity script type and allows other typ
 A wallet using a transaction manifest to explain a Simplicity operation MUST follow ELIP 205's applicable construction and validation rules.
 ELIP 205 supplies the manifest rules.
 Elements' Simplicity execution rules determine whether the program and witness satisfy the spending conditions.
-The [https://github.com/ElementsProject/ELIPs/pull/41 draft proposal] names [https://github.com/stringhandler/txmanifest-wallet/tree/5624dfc77f742d66798d469de1bb79c8f09fcf0b <code>txmanifest-wallet</code>] as its reference implementation and records known conformance gaps.
+ELIP 205 names [https://github.com/stringhandler/txmanifest-wallet/tree/5624dfc77f742d66798d469de1bb79c8f09fcf0b <code>txmanifest-wallet</code>] as its reference implementation and records known conformance gaps.
+
+For each program the transaction spends, the wallet SHOULD show whether the program it compiled from the supplied source matches the script of the output being spent.
+Programs that the transaction creates are not on chain yet, so the wallet SHOULD mark them as new.
 
 ==Rationale==
 
@@ -192,7 +227,7 @@ Referencing these specifications gives implementers a defined place to find the 
 
 ===Ongoing work===
 
-ELIP 206 remains a draft under discussion in [https://github.com/ElementsProject/ELIPs/pull/40 PR #40].
+ELIP 206 remains a draft under discussion.
 It can be updated as new proposals improve clear signing, existing standards evolve, and implementations provide better ways to explain transactions.
 
 ==Backwards compatibility==
