@@ -517,7 +517,7 @@ Discounted CT already separates fees from block space for range and surjection p
 
 The discount on the nonce applies to every output, including one with an explicit value, which has no range proof to seed.
 Today this lets an explicit output carry the 32 bytes of a classical nonce at no fee; an HKE nonce would raise this to 1120 bytes.
-This document therefore rejects an HKE nonce on an output with an explicit value ([[#output-validity|Output validity]]), so that every HKE nonce belongs to a confidetial output.
+This document therefore rejects an HKE nonce on an output with an explicit value ([[#output-validity|Output validity]]), so that every HKE nonce belongs to a confidential output.
 
 <span id="address-encoding"></span>
 ===Address encoding===
