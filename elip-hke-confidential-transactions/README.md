@@ -15,7 +15,7 @@ python3 -m venv .venv
 ```
 
 The demo derives classical and HKE confidential addresses for one scriptPubKey from a random master blinding key, and renders both as QR codes (`classical_address_qr.png` and `address_qr.png`).
-It passes the recipient's HKE public key through a placeholder to the blinder, encodes the resulting ciphertext as an HKE nonce, and checks that the recipient recovers the sender's seed `K`.
+It passes the recipient's HKE public key through a placeholder to the blinding party, encodes the resulting ciphertext as an HKE nonce, and checks that the recipient recovers the sender's seed `K`.
 
 ## Modules
 

@@ -118,7 +118,7 @@ This document makes the following changes, by layer:
 
 ===Notation===
 
-* <code>HKE.Encaps</code>, <code>HKE.Decaps</code>, <code>expandDecapsulationKey</code>, <code>msk</code>, <code>cbytes</code>, <code>lift</code>, <code>KEM.CheckEK</code>, <code>L_c</code>, <code>L_ek</code> and the tagged hashes <code>H_t</code> and <code>H_seed</code> are as defined in [https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222]. For <code>ML-KEM-768</code>, <code>L_c = 1088</code> and <code>L_ek = 1184</code>.
+* <code>HKE.Encaps</code>, <code>HKE.Decaps</code>, <code>expandDecapsulationKey</code>, <code>msk</code>, <code>cbytes</code>, <code>lift</code>, <code>KEM.CheckEK</code>, <code>L_c</code>, <code>L_ek</code> and the tagged hashes <code>H_t</code> and <code>H_seed</code> are as defined in [https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222]. This document deploys the parameter set HKE v1 (<code>ML-KEM-768</code>), with <code>L_c = 1088</code> and <code>L_ek = 1184</code>.
 * <code>B</code> is the recipient's blinding public point and <code>E</code> is the sender's ephemeral public point on <code>secp256k1</code>. <code>B_bytes = cbytes(B)</code> and <code>E_bytes = cbytes(E)</code> are their 33-byte compressed encodings.
 * A ''classical nonce'' is an <code>nNonce</code> value with prefix <code>0x02</code> or <code>0x03</code> (33 bytes). An ''HKE nonce'' is an <code>nNonce</code> value with prefix <code>0x04</code> or <code>0x05</code> (1121 bytes). An ''HKE output'' is an output with an HKE nonce. An ''HKE placeholder'' is an <code>nNonce</code> value with prefix <code>0x06</code> or <code>0x07</code> (1217 bytes); it appears only in unblinded transactions.
 * An ''HKE confidential address'' is the address type defined in [[#hke-confidential-address|HKE confidential address]]. Only its blinding keys are HKE keys; the scriptPubKey it pays to, and the signatures that spend from it, are unchanged.
@@ -130,19 +130,19 @@ This document makes the following changes, by layer:
 <span id="hke-nonce-encoding"></span>
 ====HKE nonce encoding====
 
-The output's <code>nNonce</code> carries the public data the recipient needs to recover the range-proof seed.
+The output's <code>nNonce</code> carries public data from which the recipient recovers the range-proof seed.
 For a classical output this is the sender's ephemeral public key <code>E_bytes</code>.
-For an HKE output it is the HKE ciphertext <code>(E_bytes, c)</code>, where <code>c</code> is the 1088-byte ML-KEM-768 ciphertext produced by the sender's encapsulation.
-The recipient combines these two components with its secret <code>msk</code> to recover the shared seed <code>K</code>; the amount, asset and blinding factors are recovered from the range proof using <code>K</code>.
+For an HKE output it is the HKE ciphertext <code>(E_bytes, c)</code>, which adds the 1088-byte ML-KEM-768 ciphertext <code>c</code> to <code>E_bytes</code>.
+From the ciphertext, the recipient computes the seed <code>K := HKE.Decaps((E_bytes, c), msk)</code> and rewinds the range proof with <code>K</code> to recover the amount, the asset and both blinding factors.
 
-Before blinding, Elements also uses <code>nNonce</code> to carry the recipient's public key to the blinder.
-For an HKE confidential address this requires a temporary ''placeholder'' containing <code>(B_bytes, ek)</code>, where <code>ek</code> is the recipient's 1184-byte ML-KEM-768 public encapsulation key, taken from the address together with <code>B_bytes</code>.
-The blinder runs <code>HKE.Encaps(B_bytes, ek)</code> and replaces this placeholder with the resulting ciphertext <code>(E_bytes, c)</code> in the HKE nonce encoding.
-A placeholder is only for exchanging unblinded transactions; it MUST NOT appear in a block or the mempool.
+Before blinding, <code>nNonce</code> holds the recipient's blinding public key <code>B_bytes</code>, copied from the address, until the blinding party performs the key exchange.
+For an HKE confidential address the blinding party needs the whole HKE public key <code>(B_bytes, ek)</code>, where <code>ek</code> is the 1184-byte ML-KEM-768 encapsulation key.
+The output therefore carries an ''HKE placeholder'' that holds both.
+The blinding party runs <code>HKE.Encaps(B_bytes, ek)</code> and replaces the placeholder with the resulting HKE nonce.
+Placeholders exist only for exchanging unblinded transactions; a transaction that contains one is invalid ([[#output-validity|Output validity]]).
 
-<code>CConfidentialNonce</code> currently inherits <code>CConfidentialCommitment<33, 2, 3></code>, whose parser accepts only prefixes <code>0x00</code> through <code>0x03</code>.
-This document adds <code>0x04</code> / <code>0x05</code> for the HKE ciphertext and <code>0x06</code> / <code>0x07</code> for the placeholder.
-Each prefix determines the exact payload length, without a length field:
+This document adds two prefix pairs to <code>nNonce</code>: <code>0x04</code> / <code>0x05</code> for the HKE nonce and <code>0x06</code> / <code>0x07</code> for the HKE placeholder.
+Each prefix determines the total length, so the encoding needs no length field:
 
 {| class="wikitable"
 |-
@@ -164,41 +164,45 @@ Each prefix determines the exact payload length, without a length field:
 | style="text-align: right;"| <code>0x02</code> / <code>0x03</code>
 | <code>x(E)</code>
 | style="text-align: right;"| 33 B
-| classical nonce, even / odd <code>Y</code>
+| classical nonce, even / odd y coordinate
 |-
 | style="text-align: right;"| <code>0x04</code> / <code>0x05</code>
 | <code>x(E) || c</code>
 | style="text-align: right;"| 1121 B
-| HKE nonce, even / odd <code>Y</code>, HKE v1 / <code>ML-KEM-768</code>
+| HKE nonce, even / odd y coordinate, HKE v1 / <code>ML-KEM-768</code>
 |-
 | style="text-align: right;"| <code>0x06</code> / <code>0x07</code>
 | <code>x(B) || ek</code>
 | style="text-align: right;"| 1217 B
-| HKE placeholder, even / odd <code>Y</code>, HKE v1 / <code>ML-KEM-768</code>
+| HKE placeholder, even / odd y coordinate, HKE v1 / <code>ML-KEM-768</code>
 |}
 
-<code>x(E)</code> and <code>x(B)</code> are the respective points' 32-byte big-endian <code>X</code> coordinates.
-Within each prefix pair, the first prefix denotes an even <code>Y</code> coordinate and the second an odd one.
-For an HKE nonce, recover <code>E_bytes</code> as <code>(prefix - 2) || x(E)</code> and read the remaining <code>L_c</code> bytes as <code>c</code>.
-For a placeholder, recover <code>B_bytes</code> as <code>(prefix - 4) || x(B)</code> and read the remaining <code>L_ek</code> bytes as <code>ek</code>.
-In both expressions the adjusted prefix is one byte, <code>0x02</code> or <code>0x03</code>.
+<code>x(E)</code> and <code>x(B)</code> are the 32-byte big-endian x coordinates of <code>E</code> and <code>B</code>.
+In each prefix pair, the first prefix denotes an even y coordinate and the second an odd one.
+For an HKE nonce, <code>E_bytes</code> is <code>(prefix - 2) || x(E)</code>, and the remaining <code>L_c</code> bytes are <code>c</code>.
+For a placeholder, <code>B_bytes</code> is <code>(prefix - 4) || x(B)</code>, and the remaining <code>L_ek</code> bytes are <code>ek</code>.
+In both cases the adjusted prefix is <code>0x02</code> or <code>0x03</code>, as in any compressed point.
 
-These assignments do not replace any accepted <code>nNonce</code> encoding: existing nodes reject all four new prefixes during deserialization, which is why deployment requires a hard fork.
-The extension MUST be specific to <code>CConfidentialNonce</code>; the shared <code>CConfidentialCommitment</code> parser's accepted encodings for <code>CConfidentialValue</code> and <code>CConfidentialAsset</code> remain unchanged, including their commitment prefixes <code>0x08</code> / <code>0x09</code> and <code>0x0a</code> / <code>0x0b</code>, respectively.
+The new prefixes leave every existing <code>nNonce</code> encoding unchanged.
+Nodes that have not upgraded reject all four during deserialization, which is why deployment requires a hard fork.
 
+The prefixes are specific to HKE v1 / <code>ML-KEM-768</code>: they fix <code>L_c</code>, <code>L_ek</code> and the <code>H_seed</code> tag of [https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222].
+A further parameter set needs its own prefixes ([[#further-parameter-sets|Further parameter sets]]).
+
+Besides restricting which outputs and blocks may carry an HKE nonce ([[#output-validity|Output validity]], [[#activation|Activation]]), consensus checks only its prefix and length.
+It does not check that the encoded point is on the curve, or that the recipient can recover the range-proof seed from the ciphertext, just as it does not check recoverability for classical outputs.
+Wallets perform the point and KEM checks of [https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222] when they encapsulate and decapsulate.
+
+The weight rules are unchanged: an HKE nonce is base data and weighs <code>1121 * 4 = 4484</code> WU, 4352 WU (1088 vB) more than a classical nonce.
+For fees, [[#relay-policy|Relay policy]] extends the discounted-CT rule to it.
+
+In Elements, <code>CConfidentialNonce</code> inherits <code>CConfidentialCommitment<33, 2, 3></code>, whose parser accepts only prefixes <code>0x00</code> to <code>0x03</code>.
 The nonce parser and predicates change as follows:
 
-# <code>CConfidentialNonce::Unserialize</code> accepts prefixes <code>0x04</code> and <code>0x05</code> and reads <code>L_c + 32</code> further bytes, and prefixes <code>0x06</code> and <code>0x07</code> and reads <code>L_ek + 32</code> further bytes. Any other unrecognized prefix still raises a deserialization error.
-# A predicate <code>IsHKE()</code> is added, true exactly for a 1121-byte value with prefix <code>0x04</code> or <code>0x05</code>, and a predicate <code>IsHKEPlaceholder()</code>, true exactly for a 1217-byte value with prefix <code>0x06</code> or <code>0x07</code>. <code>IsValid()</code> becomes <code>IsNull() || IsExplicit() || IsCommitment() || IsHKE()</code>. It does not include <code>IsHKEPlaceholder()</code>; rejection is enforced for every output as specified in [[#output-validity|Output validity]]. <code>IsCommitment()</code> keeps its present meaning: exactly 33 bytes with prefix <code>0x02</code> or <code>0x03</code>. Code that uses it to identify a nonce for blinding, unblinding, PSET conversion or fee calculation MUST handle the new forms explicitly.
-
-These predicates check the prefix and length only.
-Consensus does not check that the encoded point is on the curve or that the ciphertext lets the intended recipient recover the range-proof seed, just as it does not check recoverability for classical outputs.
-Wallets perform the point and KEM checks required by [https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222] when encapsulating or decapsulating.
-
-The weight rules are unchanged: an HKE nonce is base data and weighs <code>1121 * 4 = 4484</code> WU, which is 4352 WU (1088 vB) more than a classical nonce.
-
-The prefixes <code>0x04</code> to <code>0x07</code> are specific to <code>ML-KEM-768</code>: they fix <code>L_c</code>, <code>L_ek</code> and the <code>H_seed</code> tag of [https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222].
-Using another KEM would require new prefixes, and thus another hard fork, since nodes reject unknown prefixes.
+# '''Parsing.''' <code>CConfidentialNonce::Unserialize</code> also accepts prefixes <code>0x04</code> and <code>0x05</code>, followed by <code>32 + L_c</code> bytes, and prefixes <code>0x06</code> and <code>0x07</code>, followed by <code>32 + L_ek</code> bytes. Any other unrecognized prefix still raises a deserialization error. The change MUST be specific to <code>CConfidentialNonce</code>: the encodings that <code>CConfidentialValue</code> and <code>CConfidentialAsset</code> accept through the same <code>CConfidentialCommitment</code> template remain unchanged, including their commitment prefixes <code>0x08</code> / <code>0x09</code> and <code>0x0a</code> / <code>0x0b</code>.
+# '''New predicates.''' <code>IsHKE()</code> is true exactly for a 1121-byte value with prefix <code>0x04</code> or <code>0x05</code>, and <code>IsHKEPlaceholder()</code> is true exactly for a 1217-byte value with prefix <code>0x06</code> or <code>0x07</code>.
+# '''Validity.''' <code>IsValid()</code> becomes <code>IsNull() || IsExplicit() || IsCommitment() || IsHKE()</code>. It excludes placeholders, which are invalid in every output ([[#output-validity|Output validity]]).
+# '''Existing predicates.''' <code>IsCommitment()</code> keeps its meaning: exactly 33 bytes with prefix <code>0x02</code> or <code>0x03</code>. Code that uses it to identify a nonce for blinding, unblinding, PSET conversion or fee calculation MUST handle the new forms explicitly.
 
 <span id="output-validity"></span>
 ====Output validity====
@@ -208,14 +212,16 @@ A node MUST check every output, including coinbase outputs, and reject the trans
 * The output carries an HKE placeholder, at any height.
 * The output carries an HKE nonce together with an explicit value ([[#cost-of-the-hke-nonce|Cost of the HKE nonce]]).
 
-In Elements these checks belong in context-free transaction validation (<code>CheckTransaction</code>).
-Relying only on the nonce check in <code>VerifyAmounts</code> would miss coinbase outputs, because that function only checks non-coinbase transactions.
 Since coinbase outputs have explicit values, a coinbase output cannot carry an HKE nonce.
+
+In Elements these checks belong in context-free transaction validation (<code>CheckTransaction</code>).
+The nonce check in <code>VerifyAmounts</code> is not enough, because that function is never called on coinbase transactions.
 
 <span id="script-introspection"></span>
 ====Script introspection====
 
-<code>OP_INSPECTOUTPUTNONCE</code> MUST push the classical form <code>cbytes(E)</code> when the inspected output carries an HKE nonce, and is otherwise unchanged.
+For an output with an HKE nonce, <code>OP_INSPECTOUTPUTNONCE</code> MUST push the 33-byte classical nonce <code>cbytes(E)</code>, which keeps its result within <code>MAX_SCRIPT_ELEMENT_SIZE</code> (520 bytes).
+For every other output the opcode is unchanged.
 
 A script can therefore constrain <code>E</code>, but cannot distinguish an HKE nonce from a classical nonce with the same <code>E</code> or constrain <code>c</code> through this opcode.
 Reconstructing a complete output from the classical projection does not reproduce an HKE output's serialization.
@@ -223,36 +229,42 @@ Reconstructing a complete output from the classical projection does not reproduc
 <span id="simplicity"></span>
 ====Simplicity====
 
-The Elements Simplicity environment passes an output's nonce as a pointer to exactly 33 bytes (<code>rawElementsOutput.nonce</code> in [https://github.com/BlockstreamResearch/simplicity/blob/master/C/include/simplicity/elements/env.h <code>env.h</code>]) and classifies its prefix by the lowest bit.
-Unchanged, it would read an HKE nonce as a classical point with <code>x(E)</code>, and <code>c</code> would enter neither <code>output_nonces_hash</code> nor, through <code>outputs_hash</code> and the transaction hash, <code>sig_all_hash</code>.
+The Elements Simplicity environment passes each output's nonce as exactly 33 bytes (<code>rawElementsOutput.nonce</code> in [https://github.com/BlockstreamResearch/simplicity/blob/master/C/include/simplicity/elements/env.h <code>env.h</code>]) and classifies its prefix by the lowest bit.
+Unchanged, it would read an HKE nonce as a classical nonce with point <code>E</code> and ignore <code>c</code>.
+<code>c</code> would then be missing from <code>output_nonces_hash</code>, and from <code>sig_all_hash</code>, which commits to the outputs through <code>outputs_hash</code> and the transaction hash.
 A third party could then replace <code>c</code> in a transaction spent through Simplicity without invalidating its signatures.
 
 The environment MUST therefore change as follows:
 
 # '''Raw environment.''' <code>rawElementsOutput</code> carries the full nonce, including <code>c</code>.
-# '''Nonce hashing.''' Wherever an output's nonce enters a hash (<code>output_nonces_hash</code> and <code>output_hash</code>, and through them <code>outputs_hash</code> and <code>sig_all_hash</code>), an HKE nonce contributes <code>prefix || x(E) || SHA256(c)</code>, where <code>prefix</code> is <code>0x04</code> or <code>0x05</code>. Null, explicit and classical nonces contribute what they contribute today.
+# '''Nonce hashing.''' Wherever an output's nonce enters a hash, an HKE nonce contributes the 65 bytes <code>prefix || x(E) || SHA256(c)</code>, with its own prefix <code>0x04</code> or <code>0x05</code>. This covers <code>output_nonces_hash</code> and <code>output_hash</code>, and through them <code>outputs_hash</code> and <code>sig_all_hash</code>. Null, explicit and classical nonces contribute what they contribute today.
 # '''<code>output_nonce</code>.''' For an HKE nonce, this jet returns the classical point <code>E</code>, as <code>OP_INSPECTOUTPUTNONCE</code> does ([[#script-introspection|Script introspection]]).
 
-These rules must be adopted by the Simplicity specification and its implementation before <code>H</code>.
-That amendment must also establish the compatibility of existing program commitments and provide transaction-hash vectors for classical and HKE nonces.
-See [[#simplicity-nonce-hashing|Simplicity nonce hashing]] for the rationale.
+The Simplicity specification and its implementation must adopt these rules before the activation height <code>H</code> ([[#activation|Activation]]).
+The amended specification must also establish the compatibility of existing program commitments and provide transaction-hash vectors for classical and HKE nonces.
+[[#simplicity-nonce-hashing|Simplicity nonce hashing]] explains the choice of hash input.
 
 <span id="relay-policy"></span>
 ===Relay policy===
 
-The discounted-CT fee rule (<code>policy/discount.h</code>) charges each confidential field as its explicit counterpart; for a nonce that is the 1-byte null nonce.
-An HKE nonce is charged the same way:
+[https://github.com/ElementsProject/ELIPs/blob/main/elip-0200.mediawiki ELIP 200] defines a discounted weight for confidential transactions (<code>GetDiscountTransactionWeight</code> in <code>policy/discount.h</code>), which counts each confidential field as its explicit counterpart and a nonce as the 1-byte null nonce.
+Nodes apply this discount when <code>-acceptdiscountct</code> is set, which is the default on Liquid mainnet and testnet.
 
-<pre>if (output.nNonce.IsHKE())
-    // subtract the weight difference of HKE nonce (33 + L_c) vs no nonce (1)
-    // weighted as part of the base transaction
+An HKE nonce is counted the same way, with one branch added next to the existing one for classical nonces:
+
+<pre>if (output.nNonce.IsCommitment())
+    // existing: classical nonce (33) vs no nonce (1)
+    weight -= 32 * WITNESS_SCALE_FACTOR;
+if (output.nNonce.IsHKE())
+    // added: HKE nonce (33 + L_c) vs no nonce (1)
     weight -= (32 + L_c) * WITNESS_SCALE_FACTOR;</pre>
 
-On networks that accept discounted CT (by default Liquid mainnet and testnet), the ciphertext therefore adds no discounted output size.
-Without this discount it adds 1088 vB.
+With the discount, an HKE output has the same discounted size as a classical confidential output, so the ciphertext adds nothing to the fee.
+[[#cost-of-the-hke-nonce|Cost of the HKE nonce]] compares this with charging the ciphertext in full.
 
-The discount does not change size limits: <code>MAX_STANDARD_TX_WEIGHT</code> remains 400,000 WU, measured before the discount, and <code>MAX_BLOCK_WEIGHT</code> remains 4,000,000 WU.
-Wallets MUST estimate fees and transaction weight from the final HKE outputs, including change, rather than from 33-byte classical nonces or 1217-byte placeholders.
+The discount does not change size limits:
+<code>MAX_STANDARD_TX_WEIGHT</code> remains 400,000 WU and <code>MAX_BLOCK_WEIGHT</code> remains 4,000,000 WU, both measured on the undiscounted weight.
+Wallets MUST estimate fees and weight with the 1121-byte HKE nonce for every HKE output, including change, not with a 33-byte classical nonce or a 1217-byte placeholder.
 
 ===Wallet===
 
@@ -319,7 +331,7 @@ They are listed in the order a decoder naturally applies them:
 # The decoded bytes end in 4 checksum bytes equal to <code>CRC32(hrp || payload)</code>, where <code>payload</code> is the bytes before them.
 # <code>hke_version</code> is known, and <code>payload</code> is long enough to contain <code>witver</code>, <code>B_bytes</code> and <code>ek</code>.
 # The witness program is valid under [https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki BIP141]: <code>witver</code> is at most 16, <code>program</code> is 2 to 40 bytes long, and if <code>witver</code> is 0, <code>program</code> is 20 or 32 bytes long.
-# <code>lift(B_bytes)</code> succeeds and <code>KEM.CheckEK(ek)</code> is true ([https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222]).
+# <code>lift(B_bytes)</code> succeeds and <code>KEM.CheckEK(ek)</code> is true ([https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222, KEM interface]).
 
 Only native segwit scriptPubKeys have an HKE confidential address.
 P2PKH, P2SH and P2SH-wrapped segwit destinations are not supported by this address format.
@@ -363,30 +375,31 @@ The range-proof functions are unchanged, since they already take a 32-byte seed.
 '''Recipient.'''
 
 * For an output with an HKE nonce, the recipient extracts <code>(E_bytes, c)</code>, derives <code>msk</code> for the output's scriptPubKey ([[#key-derivation|Key derivation]]), computes <code>K := HKE.Decaps((E_bytes, c), msk)</code>, and rewinds the range proof with seed <code>K</code>.
-* If <code>E_bytes</code> is not a valid point or the rewind fails, the recipient MUST mark the output as unrecovered and continue scanning, without falling back to classical seed derivation. <code>HKE.Decaps</code> does not detect a ciphertext made for another key: it returns an unrelated <code>K</code>, so the failed rewind is the only signal that the ciphertext is not addressed to the recipient ([https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222, Decapsulation]).
+* If <code>E_bytes</code> is not a valid point, the KEM rejects <code>c</code>, or the rewind fails, the recipient MUST mark the output as unrecovered and continue scanning, without falling back to classical seed derivation. A failed rewind can be the only sign that the ciphertext is not addressed to the recipient ([https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222, Decapsulation]).
 * Local failures, such as key-derivation or backend errors, remain wallet errors, not unrecovered outputs.
 * For an output with a classical nonce, the recipient uses the classical seed derivation.
 
+<span id="unblinded-transactions-and-pset"></span>
 ====Unblinded transactions and PSET====
 
 A transaction can be created unblinded and blinded later, possibly by another program.
-Elements then passes the recipient's blinding public key to the blinder in the <code>nNonce</code> of the unblinded output.
+Elements then passes the recipient's blinding public key to the blinding party in the <code>nNonce</code> of the unblinded output.
 
-For an HKE confidential address the blinder needs both <code>B_bytes</code> and <code>ek</code>, so transaction constructors MUST store the [[#hke-nonce-encoding|HKE placeholder]], which carries both.
-The blinder MUST replace the placeholder with the HKE ciphertext and create the range proof with the resulting seed <code>K</code>.
+For an HKE confidential address the blinding party needs both <code>B_bytes</code> and <code>ek</code>, so transaction constructors MUST store the [[#hke-nonce-encoding|HKE placeholder]], which carries both.
+The blinding party MUST replace the placeholder with the HKE nonce and create the range proof with the resulting seed <code>K</code>.
 If it cannot complete blinding, it MUST fail rather than discard the HKE request, including when <code>ignoreblindfail</code> is set.
 Otherwise the payment would silently become a classical or explicit output, without the post-quantum protection the recipient asked for.
 
 [https://github.com/ElementsProject/elements/blob/7110a84bb1/doc/pset.mediawiki PSET] needs new output fields for <code>ek</code> and <code>c</code>, alongside the existing blinding public key <code>B_bytes</code> and ephemeral public key <code>E_bytes</code>.
-Like the nonce prefixes, these fields are specific to HKE v1 / <code>ML-KEM-768</code>; another KEM would need new fields.
 The field identifiers, the PSET version and the compatibility rules are left to a separate PSET extension.
 The extension must enforce the following behavior:
 
-* The creator records the recipient's complete public key. The blinder validates it and records the complete ciphertext.
+* The creator records the recipient's complete public key. The blinding party validates it and records the complete ciphertext.
 * Merging rejects copies that disagree on whether the output is an HKE output, or on its key or ciphertext.
 * An HKE output is fully blinded only when its commitments, proofs and complete ciphertext are all present in the required encodings.
 * Signing and extraction preserve the same full nonce. A signer, finalizer or extractor MUST refuse an HKE output that is not fully blinded, and MUST NOT turn it into a classical, explicit or null-nonce output.
 * An implementation that does not support the HKE fields must not blind, sign or finalize that output. The extension must define how older implementations are prevented from silently dropping these fields.
+* An implementation rejects an <code>ek</code> of other than 1184 bytes or a <code>c</code> of other than 1088 bytes, rather than ignoring the field.
 
 A PSET with an HKE output requires a new PSET version.
 Older software ignores unknown fields and would blind the output classically, but it rejects a PSET with an unknown version.
@@ -394,19 +407,20 @@ Older software ignores unknown fields and would blind the output classically, bu
 <span id="activation"></span>
 ===Activation===
 
-This draft proposes a fixed activation height <code>H</code>, to be assigned per network.
-All consensus changes take effect together at that height.
+This document proposes a fixed activation height <code>H</code>, to be assigned per network.
+Only the acceptance of HKE nonces depends on <code>H</code>.
+The other rules of this document treat a transaction that contains no HKE nonce exactly as today's rules do, so a node can apply them at every height.
 
-Deserialization has no access to the block height, so an upgraded node parses HKE nonces and placeholders unconditionally and enforces activation in contextual validation:
+Deserialization has no access to the block height, so an upgraded node parses HKE nonces and placeholders at every height and enforces activation in contextual validation:
 
 * A block at a height below <code>H</code> MUST be rejected if any of its transactions contains an HKE nonce.
-* A node MUST NOT accept such a transaction to its mempool unless the next block's height is at least <code>H</code>, and MUST remove it from the mempool after a reorganization below <code>H</code>.
+* A transaction that contains an HKE nonce MUST NOT be accepted to the mempool unless the next block's height is at least <code>H</code>. After a reorganization that makes the next block's height less than <code>H</code>, a node MUST remove such transactions from its mempool.
 
-The other rules of this document need no height condition: for a transaction without an HKE nonce, they give the same result as today's rules.
+Block signers, functionaries and validating nodes MUST upgrade before <code>H</code> to follow blocks that contain HKE outputs.
+Wallets, signing devices, explorers and other transaction parsers also need the new nonce encoding; wallets that recover HKE outputs additionally need an HKE implementation.
 
-Block signers, functionaries and validating nodes MUST upgrade before <code>H</code> to follow blocks containing HKE outputs.
-Wallets, signing devices, explorers and other transaction parsers also need the new encoding; wallets that recover HKE outputs additionally need HKE.
-Before the next block can be at height <code>H</code>, wallets SHOULD NOT create HKE outputs: such a transaction cannot enter the mempool, yet a wallet that creates it may keep it and treat its inputs as spent.
+Wallets SHOULD NOT create HKE outputs until the next block's height is at least <code>H</code>.
+Until then a transaction with HKE outputs cannot enter the mempool, yet the wallet that created it may keep it and treat its inputs as spent.
 Wallets MAY hand out HKE confidential addresses earlier.
 
 <span id="implementation-requirements"></span>
@@ -539,7 +553,7 @@ The reference tests include such a collision; the checksum does not protect agai
 For <code>ML-KEM-768</code>, the payload is 1239 bytes and the mainnet or regtest address 1993 characters for P2WPKH, and 1251 bytes and 2012 characters for P2WSH or P2TR; testnet adds one character.
 The bech32 alphabet in uppercase fits QR alphanumeric mode, in which each of these addresses needs a version-27 QR code at error-correction level L.
 HKE confidential addresses are meant to be scanned or copied, not typed.
-The size of <code>ek</code> dominates the address length, which is why it is the main criterion for KEM selection ([https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222, Rationale]).
+The size of <code>ek</code> dominates the address length, which is why it is the main criterion for KEM selection ([https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222, Why ML-KEM-768?]).
 
 <span id="separate-key-derivation"></span>
 ===Separate key derivation===
@@ -574,6 +588,28 @@ After activation:
 Moving funds to HKE outputs protects their seeds, but transaction balance can still reveal their amounts.
 Wallets must account for the [[#security-and-privacy|migration limits]], including the single-unknown-amount case.
 This proposal does not depend on a future post-quantum signature upgrade.
+
+<span id="further-parameter-sets"></span>
+==Further parameter sets==
+
+This document deploys one parameter set of [https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222], HKE v1 (<code>ML-KEM-768</code>).
+A further parameter set would be needed if advances in lattice cryptanalysis weaken <code>ML-KEM-768</code>, for example improvements of the quantum algorithm for Module-LWE discussed in [https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222, Why ML-KEM-768?].
+New outputs could then use a larger margin under the same assumption, such as <code>ML-KEM-1024</code>, or a KEM based on another assumption, such as the code-based HQC.
+Outputs created under HKE v1 remain as protected as HKE v1 makes them, since their ciphertexts are already published; a further parameter set protects only outputs created after its activation.
+
+A further parameter set is deployed on Liquid by its own ELIP, as a further hard fork.
+That ELIP assigns the parameter set a new <code>hke_version</code>, two new <code>nNonce</code> prefix pairs, one for its HKE nonce and one for its placeholder, and its own activation height.
+It can reuse the following rules of this document, with its own <code>L_c</code> and <code>L_ek</code>:
+
+* the [[#hke-nonce-encoding|nonce encoding]], in which <code>E_bytes</code> and <code>B_bytes</code> take <code>0x02</code> for the first prefix of each pair and <code>0x03</code> for the second;
+* [[#output-validity|output validity]], [[#script-introspection|script introspection]] and the [[#relay-policy|relay discount]];
+* the [[#simplicity|Simplicity]] nonce hashing, under which every HKE nonce contributes 65 bytes, whatever the length of <code>c</code>;
+* the [[#hke-confidential-address|HKE confidential address]], with the new <code>hke_version</code>.
+
+The same <code>msk</code> serves every parameter set: the tag of <code>H_mbk</code> does not change with the parameter set, and the tags of [https://github.com/ElementsProject/ELIPs/pull/46 ELIP 222] keep the keys of different parameter sets independent.
+A further parameter set can share the [[#unblinded-transactions-and-pset|PSET]] fields for <code>ek</code> and <code>c</code> only if its <code>L_ek</code> and its <code>L_c</code> differ from those of every existing parameter set; otherwise it needs a new PSET version that identifies the parameter set.
+
+Software for HKE v1 rejects the data of a further parameter set rather than misreading it: the <code>nNonce</code> parser rejects unknown prefixes ([[#hke-nonce-encoding|HKE nonce encoding]]), the address decoder rejects an unknown <code>hke_version</code> ([[#hke-confidential-address|HKE confidential address]], check 5), and a PSET implementation rejects an <code>ek</code> or <code>c</code> of another length ([[#unblinded-transactions-and-pset|Unblinded transactions and PSET]]).
 
 ==Test Vectors and Reference Code==
 
