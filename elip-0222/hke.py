@@ -116,8 +116,9 @@ class KEM:
     def Decaps(dk: bytes, c: bytes) -> bytes:
         """`Decaps(dk, c) -> K_q` (FIPS 203, Algorithm 21).
 
-        Uses implicit rejection: a well-formed `c` that was not produced for
-        this key yields a pseudorandom `K_q` instead of an error.
+        Returns None if the KEM rejects `c`, which ML-KEM-768 never does for
+        `|c| = L_c`: it uses implicit rejection, so a `c` that was not produced
+        for this key yields a pseudorandom `K_q` instead of an error.
         """
         return _ML_KEM_768.decaps(dk, c)
 
@@ -202,5 +203,7 @@ def Decaps(ct, msk: bytes) -> bytes:
         raise HKEFailure("|c| != L_c")
     K_c = H_ecdh(cbytes(b * E))
     K_q = KEM.Decaps(dk, c)
+    if K_q is None:
+        raise HKEFailure("KEM.Decaps failed")
     K = H_seed(K_q + K_c + c + E_bytes + ek + cbytes(B))
     return K

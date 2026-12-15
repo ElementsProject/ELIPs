@@ -55,19 +55,20 @@ Range proofs are published on-chain, so an attacker with a CRQC who has seen a r
 
 ==Description==
 
-A recipient holds a 32-byte secret <code>msk</code> and publishes a public key <code>(B, ek)</code>: a <code>secp256k1</code> point and an <code>ML-KEM-768</code> encapsulation key.
-A sender who knows the public key produces a 32-byte shared secret <code>K</code> and a ciphertext <code>(E, c)</code>, made of an ephemeral point and an ML-KEM ciphertext.
+A recipient holds a 32-byte secret <code>msk</code> and publishes a public key <code>(B, ek)</code>: a <code>secp256k1</code> point and a post-quantum KEM encapsulation key.
+A sender who knows the public key produces a 32-byte shared secret <code>K</code> and a ciphertext <code>(E, c)</code>, made of an ephemeral point and a KEM ciphertext.
 The recipient recomputes <code>K</code> from <code>(E, c)</code> with <code>msk</code>.
 <code>K</code> is one hash over both shared secrets, both ciphertexts and both public keys:
 
 <pre>K := H_seed(K_q || K_c || c || E || ek || B)</pre>
 
-where <code>K_c</code> comes from the ECDH between <code>E</code> and <code>B</code>, and <code>K_q</code> from ML-KEM.
+where <code>K_c</code> comes from the ECDH between <code>E</code> and <code>B</code>, and <code>K_q</code> from the KEM.
 
 More generally, HKE is an instance of '''UG''', the framework that the CFRG draft [https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12/ ''Hybrid PQ/T Key Encapsulation Mechanisms''] defines for combining a post-quantum KEM with a Diffie–Hellman group.
-HKE instantiates it with <code>ML-KEM-768</code>, <code>secp256k1</code> and tagged SHA-256 (see [[#rationale|Rationale]]).
+HKE v1 instantiates it with <code>ML-KEM-768</code>, <code>secp256k1</code> and tagged SHA-256 (see [[#rationale|Rationale]]).
+Further versions of HKE may use another KEM ([[#kem-interface|KEM interface]]).
 
-Both parts of the recipient's key are derived from one 32-byte secret <code>msk</code> with separately tagged hashes, so recovering the classical scalar from <code>B</code> with a CRQC does not reveal the ML-KEM decapsulation key.
+Both parts of the recipient's key are derived from one 32-byte secret <code>msk</code> with separately tagged hashes, so recovering the classical scalar from <code>B</code> with a CRQC does not reveal the KEM decapsulation key.
 
 ==Specification==
 
@@ -78,11 +79,11 @@ Both parts of the recipient's key are derived from one 32-byte secret <code>msk<
 * <code>int(x)</code>: the integer with big-endian encoding <code>x</code>.
 * <code>|x|</code>: the length of the byte string <code>x</code> in bytes.
 * <code>x[i]</code>: the byte of <code>x</code> at index <code>i</code>, counting from 0; <code>x[i:j]</code>: the bytes of <code>x</code> at indices <code>i</code> to <code>j-1</code>.
-* <code>lift(x)</code>: the point <code>P</code> with <code>cbytes(P) = x</code>. It fails unless <code>|x| = 33</code>, <code>x[0]</code> is <code>0x02</code> or <code>0x03</code>, <code>X = int(x[1:33]) < p</code>, and <code>X</code> is the x coordinate of a point on the curve. <code>X</code> MUST NOT be reduced modulo <code>p</code>. If these hold, <code>P</code> is the point with x coordinate <code>X</code> whose <code>Y</code> is even for <code>0x02</code> and odd for <code>0x03</code>. <code>lift</code> never returns <code>O</code>, and <code>cbytes(lift(x)) = x</code> whenever <code>lift</code> succeeds.
+* <code>lift(x)</code>: the point <code>P</code> with <code>cbytes(P) = x</code>. It fails unless <code>|x| = 33</code>, <code>x[0]</code> is <code>0x02</code> or <code>0x03</code>, <code>X = int(x[1:33]) < p</code>, and <code>X</code> is the x coordinate of a point on the curve. <code>X</code> MUST NOT be reduced modulo <code>p</code>. If these hold, <code>P</code> is the point with x coordinate <code>X</code> whose y coordinate is even for <code>0x02</code> and odd for <code>0x03</code>. <code>lift</code> never returns <code>O</code>, and <code>cbytes(lift(x)) = x</code> whenever <code>lift</code> succeeds.
 * '''Tagged hash''', as defined in [https://github.com/bitcoin/bips/blob/master/bip-0340.mediawiki BIP340]. For an ASCII tag <code>t</code>, <code>H_t(x) = SHA256(SHA256(t) || SHA256(t) || x)</code>.
 * <code>||</code> is concatenation of byte strings.
 * <code>x $= S</code>: draw uniformly random <code>x</code> from the set <code>S</code>. A 256-bit string drawn from <code>{0,1}^256</code> is treated as a 32-byte string.
-* <code>K</code>: the 32-byte shared secret that HKE delivers to an application. <code>K_c</code>, <code>K_q</code>: the classical (ECDH) and post-quantum (ML-KEM) shared secrets that <code>H_seed</code> combines into <code>K</code>.
+* <code>K</code>: the 32-byte shared secret that HKE delivers to an application. <code>K_c</code>, <code>K_q</code>: the classical (ECDH) and post-quantum (KEM) shared secrets that <code>H_seed</code> combines into <code>K</code>.
 
 This document uses the following tagged hash functions:
 
@@ -93,40 +94,51 @@ This document uses the following tagged hash functions:
 ! Use
 |-
 | <code>H_blind</code>
-| <code>ELIP-HKE/v1/blind</code>
+| <code>ELIP-HKE/{version}/blind</code>
 | classical scalar <code>b</code>
 |-
 | <code>H_kem-d</code>
-| <code>ELIP-HKE/v1/kem-d</code>
+| <code>ELIP-HKE/{version}/kem-d</code>
 | KEM key-generation seed <code>d</code>
 |-
 | <code>H_kem-z</code>
-| <code>ELIP-HKE/v1/kem-z</code>
+| <code>ELIP-HKE/{version}/kem-z</code>
 | KEM key-generation seed <code>z</code>
 |-
 | <code>H_ecdh</code>
-| <code>ELIP-HKE/v1/ecdh</code>
+| <code>ELIP-HKE/{version}/ecdh</code>
 | classical shared secret <code>K_c</code>
 |-
 | <code>H_seed</code>
-| <code>ELIP-HKE/v1/seed/ML-KEM-768</code>
+| <code>ELIP-HKE/{version}/seed/{kem-name}</code>
 | shared secret <code>K</code>
 |}
 
-This document specifies one parameter set, HKE v1, with <code>ML-KEM-768</code>.
-Another parameter set would replace <code>v1</code> in every tag, so that its keys and shared secrets are independent of those of HKE v1, even for the same <code>msk</code>.
+A parameter set fixes HKE version <code>version</code>, the KEM name <code>kem-name</code>, and its lengths <code>L_ek</code> and <code>L_c</code>.
+This document specifies one parameter set, HKE v1, which sets <code>version = v1</code>, <code>kem-name = ML-KEM-768</code>, <code>L_ek = 1184</code>, <code>L_c = 1088</code>.
+One <code>msk</code> MAY be used with several parameter sets.
 
 In the terms of [https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12#section-5.3 UG], the seed is <code>msk</code>, <code>PRG(msk) = H_kem-d(msk) || H_kem-z(msk) || H_blind(msk)</code>, <code>RandomScalar(s) = int(s) mod n</code>, <code>ElementToSharedSecret(P) = H_ecdh(cbytes(P))</code>, <code>KDF = H_seed</code>, and <code>Label</code> is empty (see [[#why-ug-combiner-instantiated-with-tagged-sha-256|Rationale]]).
 
+<span id="kem-interface"></span>
 ===KEM interface===
 
-HKE v1 instantiates post-quantum KEM with <code>ML-KEM-768</code>, the category-3 parameter set of [https://csrc.nist.gov/pubs/fips/203/final FIPS 203].
-More specifically, HKE's post-quantum <code>KEM</code> instantiation is defined as follows (algorithms and paragraph numbers refer to FIPS 203):
+HKE uses its post-quantum KEM only through the following functions:
 
-* <code>KEM.KeyGen_internal(d, z) -> (ek, dk)</code> is <code>ML-KEM.KeyGen_internal</code> (Algorithm 16). From the 32-byte seeds <code>d</code> and <code>z</code>, it computes the encapsulation key <code>ek</code> of <code>L_ek = 1184</code> bytes and the decapsulation key <code>dk</code>.
-* <code>KEM.Encaps(ek) -> (K_q, c)</code> is <code>ML-KEM.Encaps</code> (Algorithm 20), and <code>KEM.Encaps_internal(ek, m) -> (K_q, c)</code> is <code>ML-KEM.Encaps_internal</code> (Algorithm 17), which takes the 32 bytes of randomness <code>m</code> as input instead of drawing them. Both return the 32-byte shared secret <code>K_q</code> and the ciphertext <code>c</code> of <code>L_c = 1088</code> bytes.
-* <code>KEM.Decaps(dk, c) -> K_q</code> is <code>ML-KEM.Decaps</code> (Algorithm 21).
-* <code>KEM.CheckEK(ek) -> bool</code> is the encapsulation key check (§7.2). It returns true iff <code>|ek| = L_ek</code> and every 12-bit coefficient decoded from the first <code>L_ek - 32</code> bytes of <code>ek</code> is less than <code>q = 3329</code>.
+* <code>KEM.KeyGen_internal(d, z) -> (ek, dk)</code> derives a key pair deterministically from the 32-byte seeds <code>d</code> and <code>z</code>: an encapsulation key <code>ek</code> of <code>L_ek</code> bytes and a decapsulation key <code>dk</code>.
+* <code>KEM.Encaps_internal(ek, m) -> (K_q, c)</code> derives a 32-byte shared secret <code>K_q</code> and a ciphertext <code>c</code> of <code>L_c</code> bytes, deterministically from <code>ek</code> and 32 bytes of randomness <code>m</code>. <code>KEM.Encaps(ek) -> (K_q, c)</code> is <code>KEM.Encaps_internal(ek, m)</code> with <code>m $= {0,1}^256</code>.
+* <code>KEM.Decaps(dk, c) -> K_q</code> returns the 32-byte shared secret <code>K_q</code> for a ciphertext <code>c</code> of <code>L_c</code> bytes, or fails. A KEM with implicit rejection never fails, returning a pseudorandom <code>K_q</code> for a <code>c</code> not produced for <code>ek</code>; a KEM with explicit rejection fails for some such <code>c</code>.
+* <code>KEM.CheckEK(ek) -> bool</code> returns true iff <code>ek</code> is a valid encapsulation key of <code>L_ek</code> bytes, as the KEM defines validity; for a KEM that defines no key check, iff <code>|ek| = L_ek</code>.
+
+The KEM MUST be IND-CCA secure against quantum adversaries.
+The fixed lengths of <code>ek</code>, <code>c</code> and <code>K_q</code> keep every input to <code>H_seed</code> at one length ([[#why-ug-combiner-instantiated-with-tagged-sha-256|Rationale]]).
+
+HKE v1 instantiates these functions with <code>ML-KEM-768</code> of [https://csrc.nist.gov/pubs/fips/203/final FIPS 203] (algorithms and sections refer to FIPS 203):
+
+* <code>KEM.KeyGen_internal := ML-KEM.KeyGen_internal</code> (Algorithm 16).
+* <code>KEM.Encaps_internal := ML-KEM.Encaps_internal</code> (Algorithm 17), and <code>KEM.Encaps := ML-KEM.Encaps</code> (Algorithm 20).
+* <code>KEM.Decaps := ML-KEM.Decaps</code> (Algorithm 21). It uses implicit rejection, so it never fails.
+* <code>KEM.CheckEK</code> is the encapsulation key check (§7.2). It returns true iff <code>|ek| = L_ek</code> and every 12-bit coefficient decoded from the first <code>L_ek - 32</code> bytes of <code>ek</code> is less than <code>q = 3329</code>.
 
 ===Key generation===
 
@@ -179,7 +191,7 @@ EncapsDerand(B_bytes, ek, e, m):
 
 We give the version of <code>Encaps</code> which takes the control of the randomness generation to allow the generation of test vectors.
 Real implementations MUST instead use <code>Encaps</code>, drawing fresh <code>e</code> and <code>m</code> from a cryptographically secure random number generator for every encapsulation.
-<code>KEM.Encaps(ek)</code> (FIPS 203, Algorithm 20) is <code>KEM.Encaps_internal(ek, m)</code> with such an <code>m</code>, so either may be used.
+<code>KEM.Encaps(ek)</code> draws such an <code>m</code> itself ([[#kem-interface|KEM interface]]), so either may be used.
 
 A sender publishes <code>E_bytes</code> and <code>c</code> for the recipient (e.g. in a transaction output) and uses <code>K</code> to encrypt data to the recipient (e.g. in Liquid it seeds the DRBG for witness-recoverable range proofs).
 An application that needs several keys from one encapsulation MUST derive them from <code>K</code> with domain separation, for example as <code>H_t(K)</code> with a different tag <code>t</code> for each key, rather than use <code>K</code> itself for more than one purpose.
@@ -195,14 +207,14 @@ Output: shared secret <code>K</code>.
     E := lift(E_bytes); fail if lift fails
     Fail if |c| != L_c
     K_c := H_ecdh(cbytes(b*E))
-    K_q := KEM.Decaps(dk, c)
+    K_q := KEM.Decaps(dk, c); fail if KEM.Decaps fails
     K := H_seed(K_q || K_c || c || E_bytes || ek || cbytes(B))
     Return K</pre>
 
-<code>Decaps</code> fails in three cases only: <code>lift(E_bytes)</code> fails, <code>|c| != L_c</code>, or <code>b = 0</code> in <code>expandDecapsulationKey</code>, which happens with probability <code>2^-255</code>.
-If <code>(E_bytes, c)</code> was not produced by <code>Encaps</code> for this public key, <code>Decaps</code> still returns a <code>K</code>, unrelated to the sender's: any change to <code>E_bytes</code> or <code>c</code> changes the input to <code>H_seed</code>, and <code>KEM.Decaps</code> uses implicit rejection, returning a pseudorandom <code>K_q</code> for a <code>c</code> not produced for <code>ek</code>.
-The recipient finds out only when the application tries to use <code>K</code>: in [[#confidential-assets|Confidential Assets]], the range-proof rewind fails.
-An application MUST treat a <code>K</code> that fails in use as a ciphertext not addressed to it, not as an error.
+<code>Decaps</code> fails in four cases only: <code>lift(E_bytes)</code> fails, <code>|c| != L_c</code>, <code>KEM.Decaps</code> fails ([[#kem-interface|KEM interface]]), or <code>b = 0</code> in <code>expandDecapsulationKey</code>, which happens with probability <code>2^-255</code>.
+If <code>(E_bytes, c)</code> was not produced by <code>Encaps</code> for this public key and <code>Decaps</code> does not fail, it returns a <code>K</code> unrelated to the sender's, since any change to <code>E_bytes</code> or <code>c</code> changes the input to <code>H_seed</code>.
+The recipient then finds out only when the application tries to use <code>K</code>: in [[#confidential-assets|Confidential Assets]], the range-proof rewind fails.
+An application MUST treat a failure of <code>KEM.Decaps</code> like a <code>K</code> that fails in use: as a ciphertext not addressed to it, not as an error.
 
 <span id="security"></span>
 ==Security==
@@ -210,15 +222,15 @@ An application MUST treat a <code>K</code> that fails in use as a ciphertext not
 HKE is an instance of UG, so the IND-CCA analyses that the CFRG draft gives for UG ([https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12#section-6.4.1 §6.4.1], detailed in [https://doi.org/10.62056/ahmp-49p1 Connolly and Grubbs]) apply to it.
 Informally, with the tagged hashes modeled as random oracles, <code>K</code> is indistinguishable from random if either of the following holds:
 
-# '''<code>ML-KEM-768</code> is IND-CCA secure.''' This covers quantum adversaries, with quantum access to the random oracles.
-# '''The strong Diffie–Hellman problem on <code>secp256k1</code> is hard.''' This protects <code>K</code> against classical adversaries if <code>ML-KEM-768</code> is broken: computing <code>K_c</code> requires <code>e*B</code> from <code>B</code> and <code>E</code>. As in [https://eprint.iacr.org/2024/039 X-Wing], a hybrid of <code>X25519</code> and <code>ML-KEM-768</code>, the proof answers decapsulation queries with a strong Diffie–Hellman oracle.
+# '''The KEM (<code>ML-KEM-768</code> in HKE v1) is IND-CCA secure.''' This covers quantum adversaries, with quantum access to the random oracles.
+# '''The strong Diffie–Hellman problem on <code>secp256k1</code> is hard.''' This protects <code>K</code> against classical adversaries if the KEM is broken: computing <code>K_c</code> requires <code>e*B</code> from <code>B</code> and <code>E</code>. As in [https://eprint.iacr.org/2024/039 X-Wing], a hybrid of <code>X25519</code> and <code>ML-KEM-768</code>, the proof answers decapsulation queries with a strong Diffie–Hellman oracle.
 
 [[#why-ug-combiner-instantiated-with-tagged-sha-256|Rationale]] compares these conditions with those of X-Wing.
 
 <code>H_seed</code> hashes the whole ciphertext and the whole public key, so <code>K</code> is also binding if <code>H_seed</code> is collision resistant: even an adversary that knows the decapsulation keys cannot make two different ciphertexts, or ciphertexts for two different public keys, decapsulate to the same <code>K</code>, since that would give two different <code>H_seed</code> inputs with the same output (LEAK-BIND-K-CT and LEAK-BIND-K-PK).
 The CFRG draft makes this argument for UG informally ([https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12#section-6.4.2.1 §6.4.2.1]) and defers rigorous proofs to a forthcoming paper.
 
-HKE does not provide forward secrecy (compromise of <code>msk</code> exposes every <code>K</code> sent to it), sender authentication, deniability, or an explicit failure signal (see [[#decapsulation|Decapsulation]]).
+HKE does not provide forward secrecy (compromise of <code>msk</code> exposes every <code>K</code> sent to it), sender authentication, deniability, or a reliable failure signal (see [[#decapsulation|Decapsulation]]).
 It also makes no claim that a ciphertext hides the public key it was made for (recipient anonymity).
 
 Implementations SHOULD perform every operation on secret values (<code>msk</code>, <code>b</code>, <code>dk</code>, <code>e</code>, <code>m</code>, <code>K_c</code>, <code>K_q</code> and <code>K</code>) in constant time, in particular <code>b*E</code> and <code>KEM.Decaps</code>, which <code>Decaps</code> runs on ciphertexts that anyone can send to the recipient.
@@ -248,7 +260,7 @@ HKE instantiates UG's <code>PRG</code> and <code>KDF</code>, and the group's <co
 
 <code>H_seed</code> serves as UG's <code>KDF</code>, which the draft requires to be indifferentiable from a random oracle, even to a quantum attacker ([https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12#section-6.1.5 §6.1.5]).
 SHA-256 does not meet this for arbitrary inputs, because of length extension ([https://doi.org/10.1007/11535218_26 Coron et al.]).
-Each tagged hash in HKE, however, is applied only to inputs of one length (2402 bytes for <code>H_seed</code>), and inputs of one length are prefix-free.
+Each tagged hash in HKE, however, is applied only to inputs of one length (2402 bytes for <code>H_seed</code> in HKE v1), and inputs of one length are prefix-free.
 On prefix-free inputs, Merkle–Damgård is indifferentiable from a random oracle if its compression function is ideal ([https://doi.org/10.1007/11535218_26 Coron et al.]; [https://eprint.iacr.org/2018/276 Zhandry] against quantum attackers).
 In the draft, UG's combiner ends with a label that keeps the KDFs of different instantiations apart ([https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-hybrid-kems-12#section-6.5.1 §6.5.1]); in HKE, the tag of <code>H_seed</code> already does this, so the label is empty.
 
@@ -262,6 +274,52 @@ HKE uses <code>ML-KEM-768</code> (category 3), which FIPS 203 (§8) recommends a
 X-Wing, which targets category 1, also uses <code>ML-KEM-768</code> rather than <code>ML-KEM-512</code>, as a hedge against future cryptanalysis ([https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-11#section-1.2 X-Wing draft], §1.2).
 The margin matters for HKE because a ciphertext, once published, stays exposed to any later attack ([[#motivation|Motivation]]).
 <code>ML-KEM-1024</code> (category 5) would add 384 bytes to <code>ek</code> and 480 bytes to every <code>c</code>.
+
+The quantum algorithm for Module-LWE that Anthropic published in November 2026 ([https://github.com/anthropics/formal-math/tree/main/lattices papers]) does not change this choice.
+It gives an asymptotic speedup only as the ring degree <code>n</code> grows, whereas ML-KEM fixes <code>n = 256</code> and reaches higher categories by raising the module rank <code>k</code> ([https://cirg.org/statements/1/ CIRG]).
+For <code>ML-KEM-512</code>, the smallest parameter set, the attack costs far more than <code>2^1000</code> quantum operations.
+Its simplified formal statement for Module-LWE with square matrices of rank <code>k</code> bounds the running time by <code>2^(c * k^8 * (log2 n)^2)</code> for a constant <code>c</code>.
+
+The following table gives <code>log2</code> of that bound at <code>n = 256</code> with <code>c = 1</code>, as stated and under two possible improvements: a rank exponent <code>e</code> below 8, and <code>log2 n</code> in place of <code>(log2 n)^2</code>.
+The statement does not cover ML-KEM's <code>n</code> and <code>q</code>, so the table shows how the bound scales with <code>k</code>, not what the attack costs.
+
+{| class="wikitable"
+|-
+! style="text-align: right;"| <code>e</code>
+! style="text-align: right;"| <code>ML-KEM-768</code>, <code>(log2 n)^2</code>
+! style="text-align: right;"| <code>ML-KEM-1024</code>, <code>(log2 n)^2</code>
+! style="text-align: right;"| <code>ML-KEM-768</code>, <code>log2 n</code>
+! style="text-align: right;"| <code>ML-KEM-1024</code>, <code>log2 n</code>
+|-
+| style="text-align: right;"| 8
+| style="text-align: right;"| 419,904
+| style="text-align: right;"| 4,194,304
+| style="text-align: right;"| 52,488
+| style="text-align: right;"| 524,288
+|-
+| style="text-align: right;"| 4
+| style="text-align: right;"| 5,184
+| style="text-align: right;"| 16,384
+| style="text-align: right;"| 648
+| style="text-align: right;"| 2,048
+|-
+| style="text-align: right;"| 2
+| style="text-align: right;"| 576
+| style="text-align: right;"| 1,024
+| style="text-align: right;"| 72
+| style="text-align: right;"| 128
+|-
+| style="text-align: right;"| 1
+| style="text-align: right;"| 192
+| style="text-align: right;"| 256
+| style="text-align: right;"| 24
+| style="text-align: right;"| 32
+|}
+
+Both parameter sets stay at or above <code>2^128</code>, the category-1 level, in all but the two bottom rows of the <code>log2 n</code> columns.
+The Cryptography Incident Review Group recommends the highest security level an application can support, but against this attack category 5 adds the least margin where category 3 would need it.
+In every row, the exponent for <code>ML-KEM-1024</code> is <code>(4/3)^e</code> times that for <code>ML-KEM-768</code>: about 10 times for <code>e = 8</code>, where both are far out of reach, but only 4/3 times for <code>e = 1</code>.
+The larger <code>ek</code> and <code>c</code> of <code>ML-KEM-1024</code>, in contrast, would be paid on every encapsulation, whether or not the attack ever improves.
 
 ==Applications==
 
